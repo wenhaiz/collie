@@ -4,7 +4,7 @@
 // in localStorage.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, machines, theme, run, openOverlay, hc, shared, setShared } from "herdr";
+import { spaces, panes, terminals, machines, theme, run, openOverlay, hc, exec, checking, shared, setShared } from "herdr";
 
 const OPEN = "vertical-tabs.open";
 const CLOSED = "vertical-tabs.machines";
@@ -12,9 +12,14 @@ const NAMES = "vertical-tabs.names";
 // oh-my-zsh titles a shell after the command while it runs, then after the
 // folder (%~) at the prompt; a folder is not worth a tab's name.
 const IDLE_TITLE = /^(?:~|\/|[^\s@]+@[^\s:]+:)/;
-// The names Herdr gives tabs itself: "19", "tb19", and on a remote machine
+// The names Herdr gives tabs itself: "19", "tb19", "t1g", and on a remote machine
 // "<machine>/t19" (a shell that set no title keeps that pane id instead).
-const AUTO_NAME = /^(?:[^\s/]+\/)?(?:(?:t|tb)[0-9a-f]+|\d+)(?: · .*)?$/;
+const AUTO_NAME = /^(?:[^\s/]+\/)?(?:(?:t|tb)[0-9a-z]+|\d+)(?: · .*)?$/;
+// Idle shell names this mod assigns; if localStorage missed them (e.g. another
+// window), still treat them as auto-names rather than hand-set titles.
+const SHELL_NAME = /^(?:shell|zsh|bash|fish|sh|nu|pwsh)$/;
+const AGY_LSOF = 'lsof -Fn -a -c agy +d "$HOME/.gemini/antigravity-cli/presence" 2>/dev/null || true';
+const AGY_SQLITE = 'sqlite3 -json -cmd ".timeout 1000" "$HOME/.gemini/antigravity-cli/conversation_summaries.db" "$1" 2>/dev/null || true';
 // Below this the sidebar is a rail: icons only, names in tooltips.
 const NARROW = 170;
 // Avatar colors shared with the shipped spaces mod, one strong color per hue.
@@ -33,35 +38,138 @@ export default class SpaceTree extends View {
     this.hoveredTab = null;
     this.machines = []; // hc machine ls: name, state, ...
     this.autoNames = JSON.parse(localStorage.getItem(NAMES) ?? "{}");
-    this.refreshMachines(cx);
-    cx.timer.every(15000, (cx) => this.refreshMachines(cx));
-    cx.timer.every(1000, () => this.followTitles());
+    this.agyTitles = new Map(); // terminal address -> conversation title
+    this.agyBusy = false;
+    if (!checking()) {
+      this.refreshMachines(cx);
+      this.refreshAgyTitles(cx);
+      cx.timer.every(15000, (cx) => this.refreshMachines(cx));
+      cx.timer.every(3000, (cx) => this.refreshAgyTitles(cx));
+      cx.timer.every(1000, () => this.followTitles());
+    }
+  }
+
+  isAgy(pane, term) {
+    return term?.foreground?.name === "agy"
+      || pane?.program?.key === "antigravity"
+      || (pane?.app === "antigravity" && Boolean(pane?.status));
+  }
+
+  // Antigravity CLI (agy) does not set an OSC terminal title; map each running
+  // agy process via its presence lock file to its conversation summary title.
+  refreshAgyTitles(cx) {
+    if (this.agyBusy) return;
+    const ps = panes();
+    const ts = new Map(terminals().map((t) => [t.address, t]));
+    const byMachine = new Map();
+    for (const space of spaces()) {
+      const machine = space.machine ?? null;
+      for (const tab of space.tabs ?? []) {
+        for (const pane of ps) {
+          if (pane.tab !== tab.id || !pane.terminal) continue;
+          const term = ts.get(pane.terminal);
+          if (!this.isAgy(pane, term)) continue;
+          const pid = term?.foreground?.pid ?? term?.pid;
+          if (!pid) continue;
+          if (!byMachine.has(machine)) byMachine.set(machine, []);
+          byMachine.get(machine).push({ address: pane.terminal, pid });
+        }
+      }
+    }
+    if (!byMachine.size) {
+      this.agyTitles.clear();
+      return;
+    }
+    this.agyBusy = true;
+    cx.spawn(async () => {
+      try {
+        const next = new Map();
+        for (const [machine, entries] of byMachine) {
+          try {
+            const opts = machine ? { on: machine, timeout: 5000 } : { timeout: 5000 };
+            const lsof = await exec("sh", ["-c", AGY_LSOF], opts);
+            if (lsof.code !== 0) continue;
+            const pidToConv = new Map();
+            let curPid = null;
+            for (const line of lsof.stdout.split("\n")) {
+              if (line.startsWith("p")) {
+                curPid = Number(line.slice(1));
+              } else if (curPid && line.startsWith("n")) {
+                const m = line.match(/\/([0-9a-f-]+)\.lock$/i);
+                if (m) pidToConv.set(curPid, m[1]);
+              }
+            }
+            const addrToConv = new Map();
+            const convIds = new Set();
+            for (const { address, pid } of entries) {
+              const cid = pidToConv.get(pid);
+              if (cid) {
+                addrToConv.set(address, cid);
+                convIds.add(cid);
+              }
+            }
+            if (!convIds.size) continue;
+            const inList = [...convIds].map((id) => `'${id}'`).join(",");
+            const sql = `SELECT conversation_id, title, preview FROM conversation_summaries WHERE conversation_id IN (${inList});`;
+            const db = await exec("sh", ["-c", AGY_SQLITE, "_", sql], opts);
+            if (db.code !== 0 || !db.stdout.trim()) continue;
+            const rows = JSON.parse(db.stdout);
+            const convToTitle = new Map();
+            for (const row of rows) {
+              const label = (row.title || row.preview || "").replace(/\s+/g, " ").trim();
+              if (label) convToTitle.set(row.conversation_id, label);
+            }
+            for (const [address, cid] of addrToConv) {
+              const label = convToTitle.get(cid);
+              if (label) next.set(address, label);
+            }
+          } catch {}
+        }
+        this.agyTitles = next;
+        this.followTitles();
+      } finally {
+        this.agyBusy = false;
+      }
+    });
   }
 
   // A tab is named after what its terminal is doing: an agent's own title
-  // (Claude Code puts its conversation name there) or the command a shell is
-  // running. Names someone set by hand are left alone.
+  // (Claude Code puts its conversation name there, agy is read from its local
+  // conversation summary) or the command a shell is running. Names someone set
+  // by hand are left alone.
   followTitles() {
     const ps = panes();
+    const ts = new Map(terminals().map((t) => [t.address, t]));
     let changed = false;
     for (const space of spaces()) {
       for (const tab of space.tabs ?? []) {
         const pane = ps.find((p) => p.tab === tab.id && p.focused)
           ?? ps.find((p) => p.tab === tab.id && p.program?.agent)
           ?? ps.find((p) => p.tab === tab.id);
-        const title = pane?.title?.trim();
-        if (!title) continue;
-        // Codex titles a terminal "conversation | folder | status"; the
-        // conversation is the part worth a tab's name.
-        const shown = pane.app === "codex" ? title.split(" | ")[0] : title;
-        // A pane still titled with its own id is a shell that set no title.
-        const idle = !pane.program?.agent && (IDLE_TITLE.test(title) || AUTO_NAME.test(title));
-        // Follow the default names and this mod's own; a hand-set name stays.
+        if (!pane) continue;
+        const term = pane.terminal ? ts.get(pane.terminal) : null;
+        const agy = this.isAgy(pane, term);
+        const title = pane.title?.trim();
+        let name;
+        if (agy) {
+          name = (pane.terminal && this.agyTitles.get(pane.terminal))
+            || pane.program?.name
+            || "Antigravity";
+        } else {
+          if (!title) continue;
+          // Codex titles a terminal "conversation | folder | status"; the
+          // conversation is the part worth a tab's name.
+          const shown = pane.app === "codex" ? title.split(" | ")[0] : title;
+          // A pane still titled with its own id is a shell that set no title.
+          const idle = !pane.program?.agent && (IDLE_TITLE.test(title) || AUTO_NAME.test(title));
+          name = idle ? pane.program?.name ?? "shell" : shown;
+        }
+        // Follow the default names, idle shell names, and this mod's own; a hand-set name stays.
         const last = this.autoNames[tab.id];
-        const follows = last !== undefined
-          ? last === tab.name
-          : AUTO_NAME.test(tab.name);
-        const name = idle ? pane.program?.name ?? "shell" : shown;
+        const follows = !tab.named
+          || (last !== undefined && last === tab.name)
+          || AUTO_NAME.test(tab.name)
+          || SHELL_NAME.test(tab.name);
         if (!follows || tab.name === name) continue;
         this.autoNames[tab.id] = name;
         changed = true;
