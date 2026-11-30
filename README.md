@@ -8,6 +8,7 @@ A [Herdr](https://herdr.dev) layout that replaces the horizontal tab bar with a 
 
 - Machines, spaces and tabs form one tree in the left sidebar. Click a space to select it and expand its tabs; click the active space again to collapse it.
 - Each tab is named after what its terminal is doing: an agent's own conversation title (Claude Code and Codex write it into the terminal title — Codex's `conversation | folder | status` keeps only the conversation; Antigravity CLI `agy` is read from its local conversation summary), or the command a shell is running. An idle shell shows its program name (like `zsh`), and a name you set with F2 is left alone.
+- Idle shell terminals without running agents or foreground commands are automatically closed after 6 hours of awake inactivity (sleep/suspend time is excluded, at least one tab per space is always preserved, and a toast notification summarizes what was closed). Configure the timeout, pause/resume, inspect idle shells, or clean immediately from the bottom-bar `6h` / `off` button or command palette.
 - The horizontal tab bar is gone. Only the shown space and its current tab are highlighted.
 - Files and Changes toggle from the bottom-right status bar and are remembered per space.
 - The Changes panel stacks every changed file as a collapsible diff card; cards start folded, and the summary cluster at the right of the header (file count, totals, expand/collapse-all icon) toggles them all. The filter sits in the header row; the commit bar stays at the bottom. Diff content is selectable (drag, double/triple-click, Shift+click, `Cmd/Ctrl+A`, `Cmd/Ctrl+C` copies code without line numbers or `+/−` marks). A file's header stays pinned at the top of the list while its diff scrolls under it, and the next file's header pushes it off; folded cards just scroll.
@@ -27,7 +28,7 @@ cp -R mods/* ~/.config/herdr-app/mods/
 herdr-app do layout.switch --name vertical-tabs
 ```
 
-The copy is additive: it only adds this layout and its seven mods. Herdr redraws itself live, so no restart is needed.
+The copy is additive: it only adds this layout and its eight mods. Herdr redraws itself live, so no restart is needed.
 
 Requirements: Herdr 0.1.15 or newer. The layout uses our `vertical-changes` (a fork of the shipped `changes`), the shipped `files` and `menu` mods, plus icons from the shipped `mods/workspace-chrome/`.
 
@@ -37,4 +38,4 @@ Requirements: Herdr 0.1.15 or newer. The layout uses our `vertical-changes` (a f
 
 ## License
 
-Apache-2.0. `agents-fold`, `chrome-fold`, `pane-cwdless`, `status-cwd` and `vertical-changes` are derived from Herdr's shipped mods; `vertical-tabs` and `panel-toggles` are original.
+Apache-2.0. `agents-fold`, `chrome-fold`, `pane-cwdless`, `status-cwd` and `vertical-changes` are derived from Herdr's shipped mods; `vertical-tabs`, `panel-toggles` and `idle-cleanup` are original.

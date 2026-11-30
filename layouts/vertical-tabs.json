@@ -136,13 +136,23 @@
               }
             },
             {
+              "id": "idle-cleanup",
+              "type": "block",
+              "content": {
+                "mod": "idle-cleanup"
+              },
+              "size": {
+                "px": 56
+              }
+            },
+            {
               "id": "panel-toggles",
               "type": "block",
               "content": {
                 "mod": "panel-toggles"
               },
               "size": {
-                "px": 170
+                "px": 146
               }
             }
           ]
