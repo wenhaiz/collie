@@ -37,6 +37,9 @@ export default class SpaceTree extends View {
     this.hoveredMachine = null;
     this.hoveredTab = null;
     this.machines = []; // hc machine ls: name, state, ...
+    this.machinesChecked = false;
+    this.machineStates = new Map(); // machine name -> state from hc machine ls
+    this.renameAttempts = new Map(); // tab.id -> { name, at, count }
     this.autoNames = JSON.parse(localStorage.getItem(NAMES) ?? "{}");
     this.agyTitles = new Map(); // terminal address -> conversation title
     this.agyBusy = false;
@@ -47,6 +50,20 @@ export default class SpaceTree extends View {
       cx.timer.every(3000, (cx) => this.refreshAgyTitles(cx));
       cx.timer.every(1000, () => this.followTitles());
     }
+  }
+
+  readyMachines() {
+    const ready = new Set();
+    for (const m of machines()) {
+      if (m.layout !== "ready") continue;
+      if (m.name != null) {
+        if (!this.machinesChecked) continue;
+        const state = this.machineStates.get(m.name);
+        if (state && state !== "connected") continue;
+      }
+      ready.add(m.name ?? "");
+    }
+    return ready;
   }
 
   isAgy(pane, term) {
@@ -61,9 +78,12 @@ export default class SpaceTree extends View {
     if (this.agyBusy) return;
     const ps = panes();
     const ts = new Map(terminals().map((t) => [t.address, t]));
+    const ready = this.readyMachines();
+    const activeAddrs = new Set(ps.map((p) => p.terminal).filter(Boolean));
     const byMachine = new Map();
     for (const space of spaces()) {
       const machine = space.machine ?? null;
+      if (!ready.has(machine ?? "")) continue;
       for (const tab of space.tabs ?? []) {
         for (const pane of ps) {
           if (pane.tab !== tab.id || !pane.terminal) continue;
@@ -77,13 +97,15 @@ export default class SpaceTree extends View {
       }
     }
     if (!byMachine.size) {
-      this.agyTitles.clear();
+      for (const addr of this.agyTitles.keys()) {
+        if (!activeAddrs.has(addr)) this.agyTitles.delete(addr);
+      }
       return;
     }
     this.agyBusy = true;
     cx.spawn(async () => {
       try {
-        const next = new Map();
+        const next = new Map([...this.agyTitles].filter(([addr]) => activeAddrs.has(addr)));
         for (const [machine, entries] of byMachine) {
           try {
             const opts = machine ? { on: machine, timeout: 5000 } : { timeout: 5000 };
@@ -140,21 +162,35 @@ export default class SpaceTree extends View {
   followTitles() {
     const ps = panes();
     const ts = new Map(terminals().map((t) => [t.address, t]));
+    const ready = this.readyMachines();
+    const now = Date.now();
+    const liveTabIds = new Set();
     let changed = false;
     for (const space of spaces()) {
+      if (!ready.has(space.machine ?? "")) {
+        for (const tab of space.tabs ?? []) this.renameAttempts.delete(tab.id);
+        continue;
+      }
       for (const tab of space.tabs ?? []) {
+        liveTabIds.add(tab.id);
         const pane = ps.find((p) => p.tab === tab.id && p.focused)
           ?? ps.find((p) => p.tab === tab.id && p.program?.agent)
           ?? ps.find((p) => p.tab === tab.id);
         if (!pane) continue;
         const term = pane.terminal ? ts.get(pane.terminal) : null;
+        if (pane.terminal && (!term || term.state !== "live")) continue;
         const agy = this.isAgy(pane, term);
         const title = pane.title?.trim();
         let name;
         if (agy) {
-          name = (pane.terminal && this.agyTitles.get(pane.terminal))
-            || pane.program?.name
-            || "Antigravity";
+          const agyTitle = pane.terminal ? this.agyTitles.get(pane.terminal) : null;
+          if (agyTitle) {
+            name = agyTitle;
+          } else if (!tab.named || AUTO_NAME.test(tab.name) || SHELL_NAME.test(tab.name)) {
+            name = pane.program?.name || "Antigravity";
+          } else {
+            continue;
+          }
         } else {
           if (!title) continue;
           // Codex titles a terminal "conversation | folder | status"; the
@@ -164,17 +200,41 @@ export default class SpaceTree extends View {
           const idle = !pane.program?.agent && (IDLE_TITLE.test(title) || AUTO_NAME.test(title));
           name = idle ? pane.program?.name ?? "shell" : shown;
         }
+        const prevAttempt = this.renameAttempts.get(tab.id);
+        if (tab.name === name) {
+          if (prevAttempt && prevAttempt.name === tab.name && this.autoNames[tab.id] !== tab.name) {
+            this.autoNames[tab.id] = tab.name;
+            changed = true;
+          }
+          this.renameAttempts.delete(tab.id);
+          continue;
+        }
         // Follow the default names, idle shell names, and this mod's own; a hand-set name stays.
         const last = this.autoNames[tab.id];
         const follows = !tab.named
           || (last !== undefined && last === tab.name)
+          || (prevAttempt !== undefined && prevAttempt.name === tab.name)
           || AUTO_NAME.test(tab.name)
           || SHELL_NAME.test(tab.name);
-        if (!follows || tab.name === name) continue;
-        this.autoNames[tab.id] = name;
-        changed = true;
-        run("tab.rename", { id: tab.id, name: name });
+        if (!follows) continue;
+        if (prevAttempt && prevAttempt.name === tab.name && this.autoNames[tab.id] !== tab.name) {
+          this.autoNames[tab.id] = tab.name;
+          changed = true;
+        }
+        if (prevAttempt && prevAttempt.name === name) {
+          const cooldown = Math.min(300000, 30000 * (2 ** Math.min(prevAttempt.count - 1, 4)));
+          if (now - prevAttempt.at < cooldown) continue;
+        }
+        this.renameAttempts.set(tab.id, {
+          name,
+          at: now,
+          count: prevAttempt && prevAttempt.name === name ? prevAttempt.count + 1 : 1,
+        });
+        run("tab.rename", { id: tab.id, name });
       }
+    }
+    for (const id of this.renameAttempts.keys()) {
+      if (!liveTabIds.has(id)) this.renameAttempts.delete(id);
     }
     if (changed) localStorage.setItem(NAMES, JSON.stringify(this.autoNames));
   }
@@ -205,8 +265,14 @@ export default class SpaceTree extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await hc(["machine", "ls", "--json"]);
-        if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
-      } catch {}
+        if (r.code === 0) {
+          const all = JSON.parse(r.stdout).machines ?? [];
+          this.machines = all.filter((m) => !m.temporary);
+          this.machineStates = new Map(all.map((m) => [m.name, m.state]));
+        }
+      } catch {} finally {
+        this.machinesChecked = true;
+      }
       cx.notify();
     });
   }
