@@ -501,7 +501,9 @@ export default class Changes extends View {
   // at its edge from the model rather than stacked, so GPUI's per-element pixel
   // rounding cannot drift the headers apart over a long list.
   fileSection(file, t, d, cx, top, height, pinnedBottom, maxScroll) {
-    return v_flex().absolute().left(LIST_PAD).right(12).top(top).h(height).rounded(8).overflow_hidden()
+    // Named so its identity — and the horizontal scroll inside it — survives
+    // the cards above it being culled in and out as the list scrolls.
+    return v_flex().id(`card-${file.path}`).absolute().left(LIST_PAD).right(12).top(top).h(height).rounded(8).overflow_hidden()
       .child(this.fileHead(file, t, d, cx, false))
       .when(this.expanded.has(file.path), (el) => el.child(this.fileDiff(file, t, d, top, pinnedBottom, maxScroll)))
       .child(div().absolute().inset_0().rounded(8).border_1().border_color(t.border));
@@ -530,7 +532,9 @@ export default class Changes extends View {
       rows.push(div().absolute().left(0).right(0).top(i * ROW_H).child(this.diffRow(state.rows[i], i, sel, t, d)));
     }
     return v_flex().w_full()
-      .child(div().relative().w_full().h(rowsH).overflow_x_scrollbar()
+      // The scroll offset lives on this element, so it needs a stable name;
+      // unnamed it is keyed by tree position and resets when that shifts.
+      .child(div().id(`diff-x-${file.path}`).relative().w_full().h(rowsH).overflow_x_scrollbar()
         .child(div().id(`diff-body-${file.path}`).relative().w_full().min_w(state.width).h(rowsH).font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
           .on_mouse_down("left", (e, cx) => this.startSelect(file.path, state.rows, top, pinnedBottom, e, cx))
           .when(this.selecting && this.sel?.path === file.path, (el) =>
