@@ -1,7 +1,7 @@
-// Machines, spaces and tabs as one tree: a machine expands to its spaces, a
-// space to its tabs. The layout that shows this has no horizontal tab bar;
-// this tree replaces it. Open spaces and machines are remembered per window
-// in localStorage.
+// Spaces and tabs as a vertical tree, with one swipeable page per machine when
+// multiple machines exist. The layout that shows this has no horizontal tab
+// bar; this tree replaces it. Open spaces and the last viewed machine page are
+// remembered per window in localStorage.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, machines, theme, settings, run, openOverlay, hc, exec, checking, shared, setShared } from "herdr";
@@ -9,7 +9,8 @@ import { spaces, panes, terminals, machines, theme, settings, run, openOverlay, 
 const OPEN = "vertical-tabs.open";
 const ACTIVE_MACHINE = "vertical-tabs.machine";
 const NAMES = "vertical-tabs.names";
-const STATUS_RANK = { blocked: 3, working: 2, done: 1, idle: 0 };
+// Matches SpaceInfo.status and agents-fold priority: blocked > done > working > idle.
+const STATUS_RANK = { blocked: 3, done: 2, working: 1, idle: 0 };
 const STATUS_LABEL = { blocked: "Needs you", working: "Working", done: "Done" };
 // oh-my-zsh titles a shell after the command while it runs, then after the
 // folder (%~) at the prompt; a folder is not worth a tab's name.
@@ -64,6 +65,12 @@ function shiftHex(hex, factor) {
   return `#${toHex(mix(rgb[0]))}${toHex(mix(rgb[1]))}${toHex(mix(rgb[2]))}`;
 }
 
+function saveStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+
 export default class SpaceTree extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
@@ -76,6 +83,7 @@ export default class SpaceTree extends View {
     this.selected = null; // the tab the list last scrolled to
     this.selectedScroll = null; // the ScrollHandle that scrolled to this.selected
     this.lastActive = null;
+    this.lastActiveTab = null;
     this.hoveredSpace = null;
     this.hoveredTab = null;
     this.swipe = { accX: 0, accY: 0, axis: null, fired: false, dir: 0, at: 0, cooldownUntil: 0 };
@@ -279,17 +287,17 @@ export default class SpaceTree extends View {
     for (const id of this.renameAttempts.keys()) {
       if (!liveTabIds.has(id)) this.renameAttempts.delete(id);
     }
-    if (changed) localStorage.setItem(NAMES, JSON.stringify(this.autoNames));
+    if (changed) saveStorage(NAMES, JSON.stringify(this.autoNames));
   }
 
   persist() {
-    localStorage.setItem(OPEN, JSON.stringify([...this.open]));
+    saveStorage(OPEN, JSON.stringify([...this.open]));
   }
 
   selectMachine(key, cx) {
     if (this.activeMachine === key) return;
     this.activeMachine = key;
-    localStorage.setItem(ACTIVE_MACHINE, key);
+    saveStorage(ACTIVE_MACHINE, key);
     cx.notify();
   }
 
@@ -320,15 +328,15 @@ export default class SpaceTree extends View {
   // also flips pages so mouse users without horizontal scroll can switch.
   handleMachineWheel(e, groups, curIdx, cx, allowVertical = false) {
     if (groups.length <= 1) return;
-    const dx = e.delta_lines ? e.delta_lines.x * 24 : e.delta.x;
-    const dy = e.delta_lines ? e.delta_lines.y * 24 : e.delta.y;
-    if (!dx && !dy) return;
     const s = this.swipe;
     const now = Date.now();
     if (e.touch_phase === "ended" || e.touch_phase === "cancelled") {
       Object.assign(s, { accX: 0, accY: 0, axis: null, fired: false, at: now });
       return;
     }
+    const dx = e.delta_lines ? e.delta_lines.x * 24 : e.delta.x;
+    const dy = e.delta_lines ? e.delta_lines.y * 24 : e.delta.y;
+    if (!dx && !dy) return;
     if (e.touch_phase === "started" || now - s.at > 180) {
       Object.assign(s, { accX: 0, accY: 0, axis: null, fired: false });
     }
@@ -387,8 +395,15 @@ export default class SpaceTree extends View {
           const all = JSON.parse(r.stdout).machines ?? [];
           this.machines = all.filter((m) => !m.temporary);
           this.machineStates = new Map(all.map((m) => [m.name, m.state]));
-          const missing = this.machines.filter((m) => !this.pageScrolls.has(m.name)).length
-            + (this.pageScrolls.has("") ? 0 : 1);
+          const known = new Set([
+            "",
+            ...this.machines.map((m) => m.name).filter(Boolean),
+            ...spaces().map((s) => s.machine).filter(Boolean),
+          ]);
+          let missing = 0;
+          for (const key of known) {
+            if (!this.pageScrolls.has(key)) missing++;
+          }
           while (this.scrollPool.length < missing) {
             this.scrollPool.push(ScrollHandle.new());
           }
@@ -620,7 +635,7 @@ export default class SpaceTree extends View {
           .hover((s) => s.bg(t.hover))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); this.expand(space.id, !open, cx); })
-          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(10).text_color(t.dim)))
+          .child(svg(`mods/workspace-chrome/chevron-${expanded ? "down" : "right"}.svg`).size(10).text_color(t.dim)))
       .child(this.avatar(space, t))
       .child(div().flex_1().min_w(0).truncate().text_size(14)
         .when(space.active, (el) => el.font_semibold().text_color(t.foreground))
@@ -632,7 +647,11 @@ export default class SpaceTree extends View {
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip("New tab")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => { cx.stop_propagation(); run("tab.new", { space: space.id }); })
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.expand(space.id, true, cx);
+            run("tab.new", { space: space.id });
+          })
           .child(svg("mods/workspace-chrome/plus.svg").size(10.5))))
       .when(Boolean(status), (el) => el.child(
         div().size(18).flex_none().flex().items_center().justify_center().child(status)));
@@ -737,30 +756,45 @@ export default class SpaceTree extends View {
       if (changed) setShared("space.colors", kept);
     }
 
-    // The shown space (and its machine page) opens when it becomes active
-    // elsewhere (a key, Agents list, a new space), so its tabs stay reachable.
-    // On first render we keep the persisted machine page from localStorage.
-    if (activeSpace && this.lastActive !== activeSpace.id) {
-      const switched = this.lastActive !== null;
-      this.lastActive = activeSpace.id;
-      if (!this.open.has(activeSpace.id)) {
-        this.open.add(activeSpace.id);
-        this.persist();
+    const activeTab = activeSpace?.tabs.find((tab) => tab.active);
+
+    // The shown space (and its machine page) opens when the active space or
+    // tab changes elsewhere (keys, Agents list, a new space/tab), so the
+    // active tab stays reachable. On first render we keep the persisted
+    // machine page from localStorage.
+    if (activeSpace) {
+      const spaceChanged = this.lastActive !== activeSpace.id;
+      const tabId = activeTab?.id ?? null;
+      const tabChanged = tabId !== null && this.lastActiveTab !== tabId;
+      const switched = this.lastActive !== null && (spaceChanged || tabChanged);
+      if (spaceChanged) {
+        this.lastActive = activeSpace.id;
+        if (!this.open.has(activeSpace.id)) {
+          this.open.add(activeSpace.id);
+          this.persist();
+        }
       }
+      if (tabId !== null) this.lastActiveTab = tabId;
       if (switched) {
+        if (!this.open.has(activeSpace.id)) {
+          this.open.add(activeSpace.id);
+          this.persist();
+        }
         const targetMachine = activeSpace.machine ?? "";
         if (this.activeMachine !== targetMachine) {
           this.activeMachine = targetMachine;
-          localStorage.setItem(ACTIVE_MACHINE, targetMachine);
+          saveStorage(ACTIVE_MACHINE, targetMachine);
         }
       }
     }
 
     // Spaces of this computer first, then machines by name. Machine paging
     // appears only when there is another machine to tell this one from.
-    const remote = [...new Set([...all.map((s) => s.machine).filter(Boolean), ...this.machines.map((m) => m.name)])].sort();
+    const remote = [...new Set([
+      ...all.map((s) => s.machine).filter(Boolean),
+      ...this.machines.map((m) => m.name).filter(Boolean),
+    ])].sort();
     const groups = remote.length ? [null, ...remote] : [null];
-    const activeTab = activeSpace?.tabs.find((tab) => tab.active);
 
     const measure = (size, cx) => {
       const zoom = Number(settings()?.zoom) || 1;
