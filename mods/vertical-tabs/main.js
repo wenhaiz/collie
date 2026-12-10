@@ -4,11 +4,13 @@
 // in localStorage.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, machines, theme, run, openOverlay, hc, exec, checking, shared, setShared } from "herdr";
+import { spaces, panes, terminals, machines, theme, settings, run, openOverlay, hc, exec, checking, shared, setShared } from "herdr";
 
 const OPEN = "vertical-tabs.open";
-const CLOSED = "vertical-tabs.machines";
+const ACTIVE_MACHINE = "vertical-tabs.machine";
 const NAMES = "vertical-tabs.names";
+const STATUS_RANK = { blocked: 3, working: 2, done: 1, idle: 0 };
+const STATUS_LABEL = { blocked: "Needs you", working: "Working", done: "Done" };
 // oh-my-zsh titles a shell after the command while it runs, then after the
 // folder (%~) at the prompt; a folder is not worth a tab's name.
 const IDLE_TITLE = /^(?:~|\/|[^\s@]+@[^\s:]+:)/;
@@ -26,16 +28,57 @@ const NARROW = 170;
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 
+function normalizeHex(hex) {
+  if (typeof hex !== "string") return null;
+  if (/^#[0-9a-fA-F]{3}$/.test(hex)) {
+    return `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`;
+  }
+  if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex)) {
+    return hex.slice(0, 7);
+  }
+  return null;
+}
+
+function hexRgb(hex) {
+  const full = normalizeHex(hex);
+  if (!full) return null;
+  return [parseInt(full.slice(1, 3), 16), parseInt(full.slice(3, 5), 16), parseInt(full.slice(5, 7), 16)];
+}
+
+function onDark(t) {
+  const rgb = hexRgb(t.chrome ?? t.background);
+  if (!rgb) return false;
+  return (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000 < 128;
+}
+
+function withAlpha(hex, alpha) {
+  const full = normalizeHex(hex);
+  return full ? `${full}${alpha}` : hex;
+}
+
+function shiftHex(hex, factor) {
+  const rgb = hexRgb(hex);
+  if (!rgb) return hex;
+  const toHex = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+  const mix = (c) => (factor < 1 ? c * factor : c + (255 - c) * (factor - 1));
+  return `#${toHex(mix(rgb[0]))}${toHex(mix(rgb[1]))}${toHex(mix(rgb[2]))}`;
+}
+
 export default class SpaceTree extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
+    this.pageScrolls = new Map(); // machine key -> ScrollHandle
+    // ScrollHandle.new() is only legal outside render(); keep a ready pool for machine pages.
+    this.scrollPool = Array.from({ length: 16 }, () => ScrollHandle.new());
     this.open = new Set(JSON.parse(localStorage.getItem(OPEN) ?? "[]"));
-    this.closedMachines = new Set(JSON.parse(localStorage.getItem(CLOSED) ?? "[]"));
-    this.width = Infinity;
+    this.activeMachine = localStorage.getItem(ACTIVE_MACHINE) ?? "";
+    this.width = 0;
     this.selected = null; // the tab the list last scrolled to
+    this.selectedScroll = null; // the ScrollHandle that scrolled to this.selected
     this.lastActive = null;
-    this.hoveredMachine = null;
+    this.hoveredSpace = null;
     this.hoveredTab = null;
+    this.swipe = { accX: 0, accY: 0, axis: null, fired: false, dir: 0, at: 0, cooldownUntil: 0 };
     this.machines = []; // hc machine ls: name, state, ...
     this.machinesChecked = false;
     this.machineStates = new Map(); // machine name -> state from hc machine ls
@@ -243,21 +286,96 @@ export default class SpaceTree extends View {
     localStorage.setItem(OPEN, JSON.stringify([...this.open]));
   }
 
-  persistMachines() {
-    localStorage.setItem(CLOSED, JSON.stringify([...this.closedMachines]));
+  selectMachine(key, cx) {
+    if (this.activeMachine === key) return;
+    this.activeMachine = key;
+    localStorage.setItem(ACTIVE_MACHINE, key);
+    cx.notify();
+  }
+
+  scrollFor(key) {
+    let handle = this.pageScrolls.get(key);
+    if (!handle && this.scrollPool.length) {
+      handle = this.scrollPool.pop();
+      this.pageScrolls.set(key, handle);
+    }
+    return handle ?? null;
+  }
+
+  machineStatus(mine) {
+    let best = null;
+    let rank = 0;
+    for (const s of mine) {
+      const r = STATUS_RANK[s.status] ?? 0;
+      if (r > rank) {
+        rank = r;
+        best = s.status;
+      }
+    }
+    return best;
+  }
+
+  // Two-finger horizontal swipe switches between machine pages without
+  // fighting vertical scrolling. On the bottom pager bar, vertical wheel
+  // also flips pages so mouse users without horizontal scroll can switch.
+  handleMachineWheel(e, groups, curIdx, cx, allowVertical = false) {
+    if (groups.length <= 1) return;
+    const dx = e.delta_lines ? e.delta_lines.x * 24 : e.delta.x;
+    const dy = e.delta_lines ? e.delta_lines.y * 24 : e.delta.y;
+    if (!dx && !dy) return;
+    const s = this.swipe;
+    const now = Date.now();
+    if (e.touch_phase === "ended" || e.touch_phase === "cancelled") {
+      Object.assign(s, { accX: 0, accY: 0, axis: null, fired: false, at: now });
+      return;
+    }
+    if (e.touch_phase === "started" || now - s.at > 180) {
+      Object.assign(s, { accX: 0, accY: 0, axis: null, fired: false });
+    }
+    s.at = now;
+
+    if (allowVertical && Math.abs(dy) >= Math.abs(dx)) {
+      if (now < s.cooldownUntil) return;
+      s.accY += dy;
+      if (Math.abs(s.accY) < 20) return;
+      const step = s.accY < 0 ? 1 : -1;
+      s.accY = 0;
+      s.cooldownUntil = now + 220;
+      const next = Math.max(0, Math.min(groups.length - 1, curIdx + step));
+      if (next !== curIdx) this.selectMachine(groups[next] ?? "", cx);
+      cx.stop_propagation();
+      return;
+    }
+
+    s.accX += dx;
+    s.accY += dy;
+    if (!s.axis && Math.abs(s.accX) + Math.abs(s.accY) >= 8) {
+      s.axis = Math.abs(s.accX) > Math.abs(s.accY) * 1.35 ? "x" : "y";
+    }
+    if (s.axis !== "x") return;
+    cx.stop_propagation();
+
+    // Allow reversing direction quickly, otherwise swallow momentum tail frames.
+    if (s.fired || now < s.cooldownUntil) {
+      if (s.dir && dx * s.dir < 0 && now > s.cooldownUntil - 180) {
+        Object.assign(s, { accX: dx, accY: 0, fired: false, dir: 0, cooldownUntil: 0 });
+      } else {
+        return;
+      }
+    }
+    if (Math.abs(s.accX) < 32) return;
+    const step = s.accX < 0 ? 1 : -1;
+    s.fired = true;
+    s.dir = Math.sign(s.accX);
+    s.cooldownUntil = now + 320;
+    const next = Math.max(0, Math.min(groups.length - 1, curIdx + step));
+    if (next !== curIdx) this.selectMachine(groups[next] ?? "", cx);
   }
 
   expand(id, open, cx) {
     if (open) this.open.add(id);
     else this.open.delete(id);
     this.persist();
-    cx.notify();
-  }
-
-  foldMachine(key, cx) {
-    if (this.closedMachines.has(key)) this.closedMachines.delete(key);
-    else this.closedMachines.add(key);
-    this.persistMachines();
     cx.notify();
   }
 
@@ -269,6 +387,11 @@ export default class SpaceTree extends View {
           const all = JSON.parse(r.stdout).machines ?? [];
           this.machines = all.filter((m) => !m.temporary);
           this.machineStates = new Map(all.map((m) => [m.name, m.state]));
+          const missing = this.machines.filter((m) => !this.pageScrolls.has(m.name)).length
+            + (this.pageScrolls.has("") ? 0 : 1);
+          while (this.scrollPool.length < missing) {
+            this.scrollPool.push(ScrollHandle.new());
+          }
         }
       } catch {} finally {
         this.machinesChecked = true;
@@ -306,20 +429,24 @@ export default class SpaceTree extends View {
       : div().size(6).rounded(3).flex_none().bg(t[status]);
   }
 
-  // The space's stable colored initial, the same one the shipped spaces mod draws.
+  // Soft tinted initial badge (keeps per-space hue without overwhelming status marks).
   avatar(space, t) {
     const color = (shared("space.colors") ?? {})[space.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-    return h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center()
-      .text_size(10.5).font_bold().text_color("#ffffff")
+    const fill = (color.startsWith("#") ? color : (MARK[color] ?? t[color])) ?? MARK.ansi6;
+    const dark = onDark(t);
+    const hasHex = Boolean(normalizeHex(fill));
+    const tint = hasHex ? withAlpha(fill, dark ? "2e" : "24") : t.hover;
+    const ink = hasHex ? shiftHex(fill, dark ? 1.2 : 0.72) : t.foreground;
+    return h_flex().size(18).flex_none().rounded(5).bg(tint).items_center().justify_center()
+      .text_size(10.5).font_semibold().text_color(ink)
       .child([...space.name][0]?.toUpperCase() ?? "?");
   }
 
-  programIcon(program, t) {
-    if (!program?.icon) return svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.dim);
+  programIcon(program, t, dim = false, size = 12) {
+    if (!program?.icon) return svg("mods/workspace-chrome/terminal.svg").size(size).flex_none().text_color(t.dim).when(dim, (el) => el.opacity(0.65));
     return program.tint
-      ? svg(program.icon).size(13).flex_none().text_color(t.muted)
-      : image(program.icon).size(13).flex_none();
+      ? svg(program.icon).size(size).flex_none().text_color(dim ? t.dim : t.muted)
+      : image(program.icon).size(size).flex_none().when(dim, (el) => el.opacity(0.7));
   }
 
   // A fixed-width cell in the rail, so machine icons, space avatars and tab
@@ -329,57 +456,132 @@ export default class SpaceTree extends View {
       .when(Boolean(el), (d) => d.child(el));
   }
 
-  machineRow(m, t, narrow, current) {
+  activePill(t, left = 0) {
+    const dark = onDark(t);
+    return div().absolute().left(left).right(0).top(1).bottom(1).rounded(6)
+      .bg(dark ? t.selected : t.background)
+      .when(!dark, (el) => el.border_1().border_color(t.border));
+  }
+
+  machineRailRow(m, t) {
     const key = m ?? "";
-    const folded = this.closedMachines.has(key);
+    const info = this.machines.find((k) => k.name === m);
+    const connected = !m || info?.state === "connected";
+    const login = m && info?.state === "needs_login" ? `hc machine login ${m}` : null;
+    const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(11.5).flex_none();
+    const dot = div().size(5).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim);
+    return h_flex().id(`machine-${key}`).h(24).flex_none().px(6).gap(3).items_center()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(login ?? (m ?? "This computer"))
+      .child(this.railSlot(icon))
+      .child(this.railSlot(dot, 11));
+  }
+
+  machineHeader(m, t, groups, curIdx) {
+    const key = m ?? "";
     const info = this.machines.find((k) => k.name === m);
     const connected = !m || info?.state === "connected";
     const state = m && info?.state && info.state !== "connected" ? info.state.replace(/_/g, " ") : null;
     const login = m && info?.state === "needs_login" ? `hc machine login ${m}` : null;
-    const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(12).flex_none();
-    const dot = div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim);
-    if (narrow) {
-      return h_flex().id(`machine-${key}`).h(26).flex_none().px(6).gap(3).items_center()
-        .hover((s) => s.bg(t.hover))
-        .when(Boolean(login), (el) => el.tooltip(login))
-        .child(this.railSlot(icon))
-        .child(this.railSlot(dot, 11));
-    }
-    // The new-space button stays out of the way except on the machine holding
-    // the shown space, or while the pointer is on its row.
-    const showNew = current || this.hoveredMachine === key;
-    return h_flex().id(`machine-${key}`)
-      .h(26).flex_none().pl(6).pr(7).gap(5).rounded(6).items_center().text_size(12.5).text_color(t.dim)
-      .hover((s) => s.bg(t.hover))
+    const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(12).flex_none().text_color(t.dim);
+    const dot = div().size(5).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim);
+    return h_flex().id(`machine-header-${key}`)
+      .h(28).flex_none().pl(12).pr(11).gap(6).items_center().text_size(12).text_color(t.muted)
       .when(Boolean(login), (el) => el.tooltip(login))
-      .on_hover((hovered, cx) => {
-        if (hovered && this.hoveredMachine !== key) {
-          this.hoveredMachine = key;
-          cx.notify();
-        } else if (!hovered && this.hoveredMachine === key) {
-          this.hoveredMachine = null;
-          cx.notify();
-        }
-      })
-      .on_click((_e, cx) => this.foldMachine(key, cx))
-      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none())
+      .on_scroll_wheel((e, cx) => this.handleMachineWheel(e, groups, curIdx, cx))
       .child(icon)
-      .child(div().flex_1().min_w(0).truncate().font_bold().child(m ?? "This computer"))
-      .when(Boolean(state), (el) => el.child(div().flex_none().max_w(90).truncate().child(state)))
-      .child(div().id(`machine-new-${key}`).size(20).flex_none().flex().items_center().justify_center().rounded(4)
-        .opacity(showNew ? 1 : 0)
+      .child(div().flex_1().min_w(0).truncate().font_semibold().child(m ?? "This computer"))
+      .when(Boolean(state), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child(state)))
+      .child(div().id(`machine-new-${key}`).size(20).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim)
+        .cursor_pointer()
+        .tooltip(m ? `New space on ${m}` : "New space")
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { cx.stop_propagation(); if (showNew) run("space.new", { machine: m ?? "" }); })
+        .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); })
         .child(svg("mods/workspace-chrome/plus.svg").size(11)))
-      .child(div().size(20).flex_none().flex().items_center().justify_center().child(dot));
+      .child(div().size(14).flex_none().flex().items_center().justify_center().child(dot));
+  }
+
+  pagerBar(groups, curIdx, all, t) {
+    const dark = onDark(t);
+    const remoteCount = groups.filter(Boolean).length;
+    return h_flex().id("machine-pager")
+      .h(30).flex_none().px(10).gap(4).items_center().justify_center()
+      .on_scroll_wheel((e, cx) => this.handleMachineWheel(e, groups, curIdx, cx, true))
+      .children(groups.map((m, i) => {
+        const key = m ?? "";
+        const label = m ?? "This computer";
+        const active = i === curIdx;
+        const mine = all.filter((s) => (s.machine ?? null) === m);
+        const status = this.machineStatus(mine);
+        const info = this.machines.find((k) => k.name === m);
+        const connected = !m || info?.state === "connected";
+        const stateText = !connected && info?.state ? info.state.replace(/_/g, " ") : null;
+        const tipParts = [label];
+        if (mine.length) tipParts.push(`${mine.length} ${mine.length === 1 ? "space" : "spaces"}`);
+        if (status && STATUS_LABEL[status]) tipParts.push(STATUS_LABEL[status]);
+        if (stateText) tipParts.push(stateText);
+        // Surface an inactive machine's most urgent agent status as a corner dot.
+        const showStatus = !active && Boolean(status);
+        const iconColor = active ? t.foreground : (showStatus ? t.muted : t.dim);
+        const initial = m ? (m.match(/[A-Za-z0-9]/)?.[0]?.toUpperCase() ?? [...m][0]?.toUpperCase() ?? "?") : null;
+        const glyph = !m
+          ? svg("mods/workspace-chrome/monitor.svg").size(13).flex_none()
+          : (remoteCount > 1
+            ? h_flex().gap(2.5).items_center()
+              .child(svg("mods/workspace-chrome/server.svg").size(11).flex_none())
+              .child(div().text_size(10).font_semibold().child(initial))
+            : svg("mods/workspace-chrome/server.svg").size(13).flex_none());
+        return div().id(`machine-dot-${key}`)
+          .relative().h(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+          .when(remoteCount > 1 && Boolean(m), (el) => el.px(6))
+          .when(!(remoteCount > 1 && Boolean(m)), (el) => el.w(28))
+          .text_color(iconColor)
+          .when(!connected, (el) => el.opacity(0.45))
+          .when(active, (el) => el
+            .bg(dark ? t.selected : t.background)
+            .when(!dark, (b) => b.border_1().border_color(t.border)))
+          .when(!active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+          .tooltip(tipParts.join(" · "))
+          .on_click((_e, cx) => this.selectMachine(key, cx))
+          .child(glyph)
+          .when(showStatus, (el) => el.child(
+            div().absolute().top(2.5).right(2.5).size(5).rounded_full().bg(t[status])
+              .when(status === "working", (w) => w.loop("opacity", { from: 0.35, to: 1, period: 1200 }))));
+      }));
+  }
+
+  buildMachineRows(m, mine, t, narrow) {
+    const rows = [];
+    const gap = (key, height) => ({ key, el: h_flex().h(height).flex_none() });
+    if (!mine.length) {
+      if (!narrow) {
+        const loading = machines().find((k) => k.name === m)?.layout === "loading";
+        rows.push({ key: `empty-${m ?? ""}`, el: loading ? this.loadingRow(m, t) : this.emptyRow(m, t) });
+      }
+      return rows;
+    }
+    for (const [i, space] of mine.entries()) {
+      const expanded = this.open.has(space.id) && (space.tabs?.length ?? 0) > 0;
+      rows.push({ key: space.id, el: this.spaceRow(space, t, narrow) });
+      if (expanded) {
+        for (const [j, tab] of space.tabs.entries()) {
+          rows.push({ key: tab.id, el: this.tabRow(space, tab, t, narrow, j === space.tabs.length - 1) });
+        }
+      }
+      if (i < mine.length - 1) rows.push(gap(`space-gap-${space.id}`, narrow ? 2 : (expanded ? 6 : 2)));
+    }
+    return rows;
   }
 
   spaceRow(space, t, narrow) {
     const open = this.open.has(space.id);
+    const expanded = open && (space.tabs?.length ?? 0) > 0;
     // An expanded space leaves the working mark to its tab rows; collapsed,
     // it is the only place that can show it. Blocked/done marks always stay.
-    const status = space.status && (!open || space.status !== "working") ? this.indicator(space.status, t) : null;
+    const status = space.status && (!expanded || space.status !== "working") ? this.indicator(space.status, t) : null;
+    const activeCollapsed = space.active && !expanded;
+    const hovered = this.hoveredSpace === space.id;
     const click = (_e, cx) => {
       if (!space.active) {
         run("space.select", { id: space.id });
@@ -389,41 +591,51 @@ export default class SpaceTree extends View {
       }
     };
     if (narrow) {
-      return h_flex().id(`space-${space.id}`).h(32).flex_none().px(6).gap(3).rounded(7).items_center()
+      return h_flex().id(`space-${space.id}`).h(28).flex_none().px(6).gap(3).rounded(6).items_center()
         .tooltip(`${space.name}${open ? " · open" : ""}`)
-        .bg(t.hover)
+        .when(activeCollapsed, (el) => el.bg(t.selected))
+        .when(!activeCollapsed, (el) => el.hover((s) => s.bg(t.hover)))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.spaceMenu(space); })
         .on_click(click)
         .child(this.railSlot(this.avatar(space, t)))
         .child(this.railSlot(status, 11));
     }
     return h_flex().id(`space-${space.id}`)
-      .h(32).flex_none().px(7).gap(6).rounded(7).items_center()
-      // An expanded space is one card: its rows below share the fill, so only
-      // the top corners are rounded.
-      .when(open, (el) => el.rounded_b(0))
-      .bg(t.hover)
+      .h(30).flex_none().pl(4).pr(5).gap(6).rounded(6).relative().items_center()
+      .when(!activeCollapsed, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_hover((isHovered, cx) => {
+        if (isHovered && this.hoveredSpace !== space.id) {
+          this.hoveredSpace = space.id;
+          cx.notify();
+        } else if (!isHovered && this.hoveredSpace === space.id) {
+          this.hoveredSpace = null;
+          cx.notify();
+        }
+      })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.spaceMenu(space); })
       .on_click(click)
+      .when(activeCollapsed, (el) => el.child(this.activePill(t, 0)))
       .child(
-        div().id(`chevron-${space.id}`).size(16).flex_none().flex().items_center().justify_center().rounded(4)
+        div().id(`chevron-${space.id}`).size(14).flex_none().flex().items_center().justify_center().rounded(4)
           .hover((s) => s.bg(t.hover))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); this.expand(space.id, !open, cx); })
-          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).text_color(t.dim)))
+          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(10).text_color(t.dim)))
       .child(this.avatar(space, t))
       .child(div().flex_1().min_w(0).truncate().text_size(14)
-        .text_color(space.active ? t.foreground : t.muted).child(space.name))
-      // An expanded space offers a new tab right on its row.
-      .when(open, (el) => el.child(
-        div().id(`space-new-tab-${space.id}`).size(20).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim)
+        .when(space.active, (el) => el.font_semibold().text_color(t.foreground))
+        .when(!space.active, (el) => el.font_medium().text_color(t.muted))
+        .child(space.name))
+      // Reveal the new-tab button on hover.
+      .when(hovered, (el) => el.child(
+        div().id(`space-new-tab-${space.id}`).size(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip("New tab")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); run("tab.new", { space: space.id }); })
-          .child(svg("mods/workspace-chrome/plus.svg").size(11))))
+          .child(svg("mods/workspace-chrome/plus.svg").size(10.5))))
       .when(Boolean(status), (el) => el.child(
-        div().size(20).flex_none().flex().items_center().justify_center().child(status)));
+        div().size(18).flex_none().flex().items_center().justify_center().child(status)));
   }
 
   tabRow(space, tab, t, narrow, last) {
@@ -433,12 +645,13 @@ export default class SpaceTree extends View {
     // Only the tab of the space on screen is current: every space keeps its
     // own shown tab, but the other spaces' are just entries in the list.
     const current = space.active && tab.active;
+    const idleShell = !current && !program?.agent && (!tab.status || tab.status === "idle") && SHELL_NAME.test(name);
     const focus = () => {
       if (!space.active) run("space.select", { id: space.id });
       run("tab.select", { id: tab.id });
     };
     if (narrow) {
-      return h_flex().id(`tab-${tab.id}`).h(34).flex_none().px(6).gap(3).rounded(6).items_center()
+      return h_flex().id(`tab-${tab.id}`).h(28).flex_none().px(6).gap(3).rounded(6).items_center()
         .tooltip(`${space.name} › ${name}`)
         .when(current, (el) => el.bg(t.selected))
         .when(!current, (el) => el.hover((s) => s.bg(t.hover)))
@@ -446,18 +659,11 @@ export default class SpaceTree extends View {
         .on_mouse_down("left", (e) => { if (e.click_count === 2) run("tab.rename", { id: tab.id }); })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(space, tab); })
         .on_click(focus)
-        .child(this.railSlot(this.programIcon(program, t)))
+        .child(this.railSlot(this.programIcon(program, t, idleShell, 13)))
         .child(this.railSlot(status, 11));
     }
-    // One flat fill for the whole tree: a space and its tabs are one block, and
-    // only the current tab's inset pill lifts out of it.
-    const fill = t.hover;
-    const pill = t.hover;
-    const pillBottom = last ? 6 : 2;
     return h_flex().id(`tab-${tab.id}`)
-      .h(34).flex_none().pl(26).pr(7).gap(6).relative().items_center()
-      .bg(fill)
-      .when(last, (el) => el.h(38).pb(4).rounded_b(7))
+      .h(28).flex_none().pl(25).pr(5).gap(6).relative().items_center()
       .when(tab.settled, (el) => el.opacity(0.55))
       .on_hover((hovered, cx) => {
         if (hovered && this.hoveredTab !== tab.id) {
@@ -471,43 +677,46 @@ export default class SpaceTree extends View {
       .on_mouse_down("left", (e) => { if (e.click_count === 2) run("tab.rename", { id: tab.id }); })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(space, tab); })
       .on_click(focus)
-      // Hover and selection use the same inset pill, so both follow the card's shape.
+      // Subtle tree guide line aligned with the parent space's chevron.
+      .child(div().absolute().left(11).top(0).bottom(last ? 4 : 0).w(1).bg(t.border))
+      // Hover and selection pills stay to the right of the guide line.
       .when(!current && this.hoveredTab === tab.id, (el) => el.child(
-        div().absolute().left(4).right(4).top(2).bottom(pillBottom).rounded(6).bg(pill)))
-      .when(current, (el) => el.child(
-        div().absolute().left(4).right(4).top(2).bottom(pillBottom).rounded(6).bg(t.hover)))
-      .child(this.programIcon(program, t))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5)
-        .text_color(current ? t.foreground : t.muted).child(tab.zoomed ? `${name} Z` : name))
+        div().absolute().left(19).right(0).top(1).bottom(1).rounded(6).bg(t.hover)))
+      .when(current, (el) => el.child(this.activePill(t, 19)))
+      .child(this.programIcon(program, t, idleShell, 11.5))
+      .child(div().flex_1().min_w(0).truncate().text_size(12)
+        .when(current, (el) => el.font_medium().text_color(t.foreground))
+        .when(!current, (el) => el.text_color(idleShell ? t.dim : t.muted))
+        .child(tab.zoomed ? `${name} Z` : name))
       .when(Boolean(status), (el) => el.child(
-        div().size(20).flex_none().flex().items_center().justify_center().child(status)))
+        div().size(18).flex_none().flex().items_center().justify_center().child(status)))
       // The current tab always offers close; any other tab shows it on hover.
       .when(current || this.hoveredTab === tab.id, (el) => el.child(
-        div().id(`close-${tab.id}`).size(20).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim)
+        div().id(`close-${tab.id}`).size(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: tab.id }); })
-          .child(svg("mods/pane/close.svg").size(11))));
+          .child(svg("mods/pane/close.svg").size(10.5))));
   }
 
   emptyRow(m, t) {
     return h_flex().id(`machine-empty-${m ?? "local"}`)
-      .h(28).flex_none().pl(8).pr(6).gap(7).rounded(7).items_center()
+      .h(26).flex_none().pl(8).pr(6).gap(7).rounded(6).items_center()
       .text_size(12).text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click(() => run("space.new", { machine: m ?? "" }))
-      .child(svg("mods/workspace-chrome/plus.svg").size(12).flex_none())
+      .child(svg("mods/workspace-chrome/plus.svg").size(11).flex_none())
       .child(div().child(m ? "New space there" : "New space"));
   }
 
   loadingRow(m, t) {
-    return h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().pl(12)
+    return h_flex().id(`machine-loading-${m ?? "local"}`).h(26).flex_none().pl(12)
       .items_center().text_size(12).text_color(t.dim).child("Loading…");
   }
 
   render() {
     const t = theme();
-    const narrow = this.width < NARROW;
+    const narrow = this.width > 0 && this.width < NARROW;
     const all = spaces();
     const activeSpace = all.find((s) => s.active);
 
@@ -528,72 +737,127 @@ export default class SpaceTree extends View {
       if (changed) setShared("space.colors", kept);
     }
 
-    // The shown space (and its machine) opens when it becomes active
-    // elsewhere (a key, a new space), so its tabs are always in the list.
+    // The shown space (and its machine page) opens when it becomes active
+    // elsewhere (a key, Agents list, a new space), so its tabs stay reachable.
+    // On first render we keep the persisted machine page from localStorage.
     if (activeSpace && this.lastActive !== activeSpace.id) {
+      const switched = this.lastActive !== null;
       this.lastActive = activeSpace.id;
       if (!this.open.has(activeSpace.id)) {
         this.open.add(activeSpace.id);
         this.persist();
       }
-      if (this.closedMachines.delete(activeSpace.machine ?? "")) this.persistMachines();
+      if (switched) {
+        const targetMachine = activeSpace.machine ?? "";
+        if (this.activeMachine !== targetMachine) {
+          this.activeMachine = targetMachine;
+          localStorage.setItem(ACTIVE_MACHINE, targetMachine);
+        }
+      }
     }
 
-    // Spaces of this computer first, then machines by name. A machine header
+    // Spaces of this computer first, then machines by name. Machine paging
     // appears only when there is another machine to tell this one from.
     const remote = [...new Set([...all.map((s) => s.machine).filter(Boolean), ...this.machines.map((m) => m.name)])].sort();
     const groups = remote.length ? [null, ...remote] : [null];
+    const activeTab = activeSpace?.tabs.find((tab) => tab.active);
+
+    const measure = (size, cx) => {
+      const zoom = Number(settings()?.zoom) || 1;
+      const w = size.width / zoom;
+      if (Math.abs(w - this.width) > 0.5) {
+        this.width = w;
+        cx.notify();
+      }
+    };
+
+    if (!narrow && groups.length > 1) {
+      let curIdx = groups.findIndex((m) => (m ?? "") === this.activeMachine);
+      if (curIdx < 0) {
+        const fallback = activeSpace?.machine ?? "";
+        curIdx = Math.max(0, groups.findIndex((m) => (m ?? "") === fallback));
+        this.activeMachine = groups[curIdx] ?? "";
+      }
+      if (!activeTab) {
+        this.selected = null;
+        this.selectedScroll = null;
+      }
+
+      const renderPage = (m, pageW) => {
+        const key = m ?? "";
+        const mine = all.filter((s) => (s.machine ?? null) === m);
+        const rows = this.buildMachineRows(m, mine, t, false);
+        const scroll = this.scrollFor(key);
+        if (activeTab && activeSpace && (activeSpace.machine ?? "") === key) {
+          const idx = rows.findIndex((r) => r.key === activeTab.id);
+          if (idx >= 0 && scroll) {
+            if (this.selected !== activeTab.id || this.selectedScroll !== scroll) {
+              this.selected = activeTab.id;
+              this.selectedScroll = scroll;
+              scroll.scroll_to_item(idx);
+            }
+          } else {
+            this.selected = null;
+            this.selectedScroll = null;
+          }
+        }
+        return v_flex().id(`machine-page-${key}`).h_full().min_h(0).flex_none()
+          .when(pageW > 0, (el) => el.w(pageW))
+          .when(pageW <= 0, (el) => el.w_full())
+          .child(this.machineHeader(m, t, groups, curIdx))
+          .child(v_flex().id(`machine-list-${key}`).flex_1().min_h(0).px(8).pt(2).pb(8)
+            .overflow_y_scrollbar().mode("hover")
+            .when(Boolean(scroll), (el) => el.track_scroll(scroll))
+            .on_scroll_wheel((e, cx) => this.handleMachineWheel(e, groups, curIdx, cx))
+            .children(rows.map((r) => r.el)));
+      };
+
+      const pageW = this.width;
+      const viewport = div().id("machine-viewport").flex_1().min_h(0).w_full().relative().overflow_hidden()
+        .child(pageW > 0
+          ? h_flex().id("machine-track").absolute().top(0).bottom(0)
+            .left(-curIdx * pageW).w(groups.length * pageW)
+            .spring("left", { response: 220, damping: 1 })
+            .children(groups.map((m) => renderPage(m, pageW)))
+          : renderPage(groups[curIdx], 0));
+
+      return v_flex().id("root").size_full().min_h(0).pt(2).bg(t.chrome).text_size(13)
+        .on_size_change(measure)
+        .child(viewport)
+        .child(this.pagerBar(groups, curIdx, all, t));
+    }
 
     const rows = [];
-    const gap = (key, height) => ({ key, el: h_flex().h(height).flex_none() });
+    const divider = (key) => ({
+      key,
+      el: h_flex().h(15).flex_none().px(6).items_center()
+        .child(div().h(1).flex_1().bg(t.border)),
+    });
     for (const m of groups) {
       const key = m ?? "";
       const mine = all.filter((s) => (s.machine ?? null) === m);
-      // Machines sit apart from one another; the first header needs no lead-in.
-      if (remote.length && rows.length) rows.push(gap(`machine-gap-${key}`, 12));
-      if (remote.length) rows.push({ key: `machine-${key}`, el: this.machineRow(m, t, narrow, mine.some((s) => s.active)) });
-      if (remote.length && this.closedMachines.has(key)) continue;
-      if (!mine.length) {
-        if (narrow) continue;
-        const loading = machines().find((k) => k.name === m)?.layout === "loading";
-        rows.push({ key: `empty-${key}`, el: loading ? this.loadingRow(m, t) : this.emptyRow(m, t) });
-        continue;
-      }
-      for (const [i, space] of mine.entries()) {
-        rows.push({ key: space.id, el: this.spaceRow(space, t, narrow) });
-        if (this.open.has(space.id)) {
-          for (const [j, tab] of (space.tabs ?? []).entries()) {
-            rows.push({ key: tab.id, el: this.tabRow(space, tab, t, narrow, j === space.tabs.length - 1) });
-          }
-        }
-        // A space's rows stay together; the gap goes before the next space.
-        if (i < mine.length - 1) rows.push(gap(`space-gap-${space.id}`, narrow ? 2 : 8));
-      }
+      if (remote.length && rows.length) rows.push(divider(`machine-gap-${key}`));
+      if (remote.length) rows.push({ key: `machine-${key}`, el: this.machineRailRow(m, t) });
+      rows.push(...this.buildMachineRows(m, mine, t, narrow));
     }
 
-    const activeTab = activeSpace?.tabs.find((tab) => tab.active);
     const activeIndex = activeTab ? rows.findIndex((r) => r.key === activeTab.id) : -1;
     if (activeTab && activeIndex >= 0) {
-      if (this.selected !== activeTab.id) {
+      if (this.selected !== activeTab.id || this.selectedScroll !== this.scroll) {
         this.selected = activeTab.id;
+        this.selectedScroll = this.scroll;
         this.scroll.scroll_to_item(activeIndex);
       }
     } else {
       // Collapsed or gone: reveal it again when it comes back.
       this.selected = null;
+      this.selectedScroll = null;
     }
-
-    const measure = (size, cx) => {
-      if (Math.abs(size.width - this.width) > 1) {
-        this.width = size.width;
-        cx.notify();
-      }
-    };
 
     return v_flex().id("root").size_full().min_h(0).bg(t.chrome).text_size(13)
       .on_size_change(measure)
-      .child(v_flex().id("vertical-tabs").flex_1().min_h(0).px(narrow ? 0 : 10).pt(8).pb(10)
-        .overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+      .child(v_flex().id("vertical-tabs").flex_1().min_h(0).px(narrow ? 0 : 8).pt(6).pb(10)
+        .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .children(rows.length ? rows.map((r) => r.el) : [
           h_flex().id("vertical-tabs-empty").h(30).px(8).items_center().text_size(12).text_color(t.dim).child("No spaces yet"),
         ]));

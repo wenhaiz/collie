@@ -6,10 +6,10 @@ A [Herdr](https://herdr.dev) layout that replaces the horizontal tab bar with a 
 
 ## What it changes
 
-- Machines, spaces and tabs form one tree in the left sidebar. Click a space to select it and expand its tabs; click the active space again to collapse it.
+- Spaces and tabs form a clean vertical tree in the left sidebar with soft-tinted space badges and vertical tree guide lines. Click a space to select it and expand its tabs; click the active space again to collapse it. When multiple machines are configured, each machine gets its own horizontally swipeable page with a fixed machine header and a bottom icon pager (inactive machine icons surface a corner status dot when their agents are working, blocked, or done).
 - Each tab is named after what its terminal is doing: an agent's own conversation title (Claude Code and Codex write it into the terminal title — Codex's `conversation | folder | status` keeps only the conversation; Antigravity CLI `agy` is read from its local conversation summary), or the command a shell is running. An idle shell shows its program name (like `zsh`), and a name you set with F2 is left alone.
 - Idle shell terminals without running agents or foreground commands are automatically closed after 6 hours of awake inactivity (sleep/suspend time is excluded, at least one tab per space is preserved, and a toast notification summarizes what was closed). Click the bottom-bar broom button (`6h` / `off`) or use the command palette to pause/resume, pick a timeout (`1h`, `2h`, `4h`, `6h`, `12h`), inspect idle shells, or clean immediately.
-- The horizontal tab bar is gone. Only the shown space and its current tab are highlighted.
+- The horizontal tab bar is gone. Only the shown space and its current tab (or collapsed active space) are highlighted.
 - Files and Changes toggle from the bottom-right status bar and are remembered per space.
 - The Changes panel stacks every changed file as a collapsible diff card; cards start folded, and the summary cluster at the right of the header (file count, totals, expand/collapse-all icon) toggles them all. The filter sits in the header row; the commit bar stays at the bottom. Diff content is selectable (drag, double/triple-click, Shift+click, `Cmd/Ctrl+A`, `Cmd/Ctrl+C` copies code without line numbers or `+/−` marks). A file's header stays pinned at the top of the list while its diff scrolls under it, and the next file's header pushes it off; folded cards just scroll.
 - The bottom bar shows the focused terminal's folder and live git branch.
