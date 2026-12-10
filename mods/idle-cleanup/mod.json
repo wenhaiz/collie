@@ -3,8 +3,8 @@
   "title": "Idle Cleanup",
   "overlay": {
     "kind": "popup",
-    "width": 270,
-    "height": 340
+    "width": 250,
+    "height": 300
   },
   "palette": [
     {

@@ -6,6 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, terminals, agents, focused, machines, theme, run, notify, openOverlay, closeOverlay, props, checking, shared, setShared, nextCommand } from "herdr";
 
 const IDLE_KEY = "idle-cleanup.state";
+const HISTORY_KEY = "idle-cleanup.history";
 const CONFIG_KEY = "idle-cleanup.config";
 const DEFAULT_HOURS = 6;
 const PRESET_HOURS = [1, 2, 4, 6, 12];
@@ -13,9 +14,11 @@ const IDLE_TICK_MS = 5000;
 // Any tick gap larger than this means the Mac slept or the app was suspended;
 // sleep time is excluded from the inactivity counter.
 const IDLE_SLEEP_GAP_MS = 30000;
+const IDLE_RESIZE_GRACE_MS = 15000;
 const IDLE_PERSIST_MS = 15000;
 const IDLE_PRUNE_MS = 7 * 86400000;
 const IDLE_CLOSE_COOLDOWN_MS = 30000;
+const MAX_HISTORY = 5;
 const SHELL_NAME = /^(?:shell|zsh|bash|fish|sh|nu|pwsh)$/;
 
 function readConfig() {
@@ -37,6 +40,26 @@ function formatDuration(ms) {
   const h = Math.floor(m / 60);
   const rem = m % 60;
   return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+function formatClockTime(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function recordHistory(closed, now, manual) {
+  let prev = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
+    if (Array.isArray(parsed)) prev = parsed;
+  } catch {}
+  const added = closed.map((c) => ({
+    spaceName: c.spaceName,
+    label: c.label,
+    at: now,
+    manual,
+  }));
+  localStorage.setItem(HISTORY_KEY, JSON.stringify([...added, ...prev].slice(0, MAX_HISTORY)));
 }
 
 function isAgy(pane, term) {
@@ -114,6 +137,7 @@ export default class IdleCleanup extends View {
     this.idleState = JSON.parse(localStorage.getItem(IDLE_KEY) ?? "{}");
     this.lastIdleTick = Date.now();
     this.lastIdlePersist = this.lastIdleTick;
+    this.lastResizeAt = 0;
     this.closingAt = new Map();
     if (checking()) return;
     if (this.isOverlay) {
@@ -126,6 +150,9 @@ export default class IdleCleanup extends View {
         const cmd = await nextCommand();
         if (cmd === "clean") {
           this.cleanNow();
+          cx.notify();
+        } else if (cmd === "sweep") {
+          this.sweepIdleTerminals();
           cx.notify();
         } else if (cmd === "toggle") {
           const cfg = readConfig();
@@ -188,6 +215,24 @@ export default class IdleCleanup extends View {
     const allPanes = panes();
     const { ts, agentAddrs, parentAddrs, readyMachines, focusedAddr, panesByTab } = buildSnapshotContext(allPanes, allTerms);
 
+    // Panel toggles and window resizes reflow Ghostty scrollback across tabs;
+    // ignore scrollback line-count shifts during the resize grace window.
+    for (const p of allPanes) {
+      if (!p.terminal) continue;
+      const t = ts.get(p.terminal);
+      if (!t || t.state !== "live") continue;
+      const prev = this.idleState[p.terminal];
+      if (!prev) continue;
+      const colsChanged = prev.cols != null && t.cols != null && prev.cols !== t.cols;
+      const rowsChanged = prev.rows != null && t.rows != null && prev.rows !== t.rows;
+      const lenChanged = prev.scrollLen != null && p.scroll?.len != null && prev.scrollLen !== p.scroll.len;
+      if (colsChanged || rowsChanged || lenChanged) {
+        this.lastResizeAt = now;
+        break;
+      }
+    }
+    const recentlyResized = now - this.lastResizeAt < IDLE_RESIZE_GRACE_MS;
+
     let dirty = false;
     const closed = [];
     const seenLive = new Set();
@@ -223,6 +268,9 @@ export default class IdleCleanup extends View {
               idleMs: 0,
               sig,
               scrollTotal: pane.scroll?.total ?? null,
+              cols: term.cols ?? null,
+              rows: term.rows ?? null,
+              scrollLen: pane.scroll?.len ?? null,
               seenAt: now,
             };
             this.idleState[pane.terminal] = entry;
@@ -231,9 +279,15 @@ export default class IdleCleanup extends View {
           }
 
           entry.seenAt = now;
+          if (term.cols != null) entry.cols = term.cols;
+          if (term.rows != null) entry.rows = term.rows;
+          if (pane.scroll?.len != null) entry.scrollLen = pane.scroll.len;
+
           let scrollChanged = false;
           if (pane.scroll?.total != null) {
-            if (!isNew && entry.scrollTotal != null && entry.scrollTotal !== pane.scroll.total) scrollChanged = true;
+            if (!isNew && !term.reported && !recentlyResized && entry.scrollTotal != null && pane.scroll.total > entry.scrollTotal) {
+              scrollChanged = true;
+            }
             entry.scrollTotal = pane.scroll.total;
           }
 
@@ -299,6 +353,7 @@ export default class IdleCleanup extends View {
     }
 
     if (closed.length > 0) {
+      recordHistory(closed, now, manual);
       this.notifyClosed(closed);
     } else if (manual) {
       notify({
@@ -314,18 +369,17 @@ export default class IdleCleanup extends View {
     const saved = JSON.parse(localStorage.getItem(IDLE_KEY) ?? "{}");
     const allSpaces = spaces();
     const allTerms = terminals();
-    if (!allSpaces.length || !allTerms.length) return { items: [], cleanableCount: 0 };
+    if (!allSpaces.length || !allTerms.length) return [];
 
     const allPanes = panes();
     const { ts, agentAddrs, parentAddrs, readyMachines, focusedAddr, panesByTab } = buildSnapshotContext(allPanes, allTerms);
-    const items = [];
-    let cleanableCount = 0;
+    const candidates = [];
 
     for (const space of allSpaces) {
       if (!readyMachines.has(space.machine ?? "")) continue;
       const liveTabs = new Set((space.tabs ?? []).map((t) => t.id));
       const livePanesByTab = new Map();
-      const candidates = [];
+      const spaceCandidates = [];
 
       for (const tab of space.tabs ?? []) {
         const tabPanes = panesByTab.get(tab.id) ?? [];
@@ -339,27 +393,23 @@ export default class IdleCleanup extends View {
           if (pinned || isFocused || hasAgent(pane, term, agentAddrs, parentAddrs) || !isIdleShell(pane, term)) continue;
 
           const idleMs = saved[pane.terminal]?.idleMs ?? 0;
-          candidates.push({ space, tab, pane, term, idleMs });
+          spaceCandidates.push({ space, tab, pane, term, idleMs });
         }
       }
 
-      const closableSet = new Set(selectClosable(candidates, liveTabs, livePanesByTab).map((c) => c.pane.pane));
-      for (const c of candidates) {
-        const keptByFloor = !closableSet.has(c.pane.pane);
-        if (!keptByFloor) cleanableCount++;
-        items.push({
+      for (const c of selectClosable(spaceCandidates, liveTabs, livePanesByTab)) {
+        candidates.push({
           spaceName: c.space.name || "space",
           label: tabLabel(c.tab, c.pane),
           pane: c.pane.pane,
           terminal: c.pane.terminal,
           idleMs: c.idleMs,
-          keptByFloor,
         });
       }
     }
 
-    items.sort((a, b) => b.idleMs - a.idleMs || a.spaceName.localeCompare(b.spaceName));
-    return { items, cleanableCount };
+    candidates.sort((a, b) => b.idleMs - a.idleMs || a.spaceName.localeCompare(b.spaceName));
+    return candidates;
   }
 
   renderBar(t) {
@@ -387,11 +437,10 @@ export default class IdleCleanup extends View {
           .text_size(11.5)
           .bg(t.chrome)
           .text_color(t.dim)
-          .when(!cfg.enabled, (el) => el.opacity(0.5))
           .cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip(tip)
-          .on_click(() => openOverlay({ mod: "idle-cleanup", kind: "popup", width: 270, height: 340 }))
+          .on_click(() => openOverlay({ mod: "idle-cleanup", kind: "popup", width: 250, height: 300 }))
           .child(svg("mods/idle-cleanup/broom.svg").size(13).flex_none())
           .child(div().child(cfg.enabled ? `${cfg.hours}h` : "off")),
       );
@@ -399,12 +448,17 @@ export default class IdleCleanup extends View {
 
   renderPopup(t) {
     const cfg = readConfig();
-    const { items, cleanableCount } = this.collectIdlePreview();
+    const limitMs = cfg.hours * 3600000;
+    const candidates = this.collectIdlePreview();
     const overlayId = props().overlay;
+    let lastClosed = null;
+    try {
+      const history = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
+      if (Array.isArray(history) && history.length > 0) lastClosed = history[0];
+    } catch {}
 
     return v_flex()
-      .size_full()
-      .min_h(0)
+      .w_full()
       .p(10)
       .gap(8)
       .bg(t.popover)
@@ -414,7 +468,13 @@ export default class IdleCleanup extends View {
         h_flex()
           .items_center()
           .justify_between()
-          .child(div().font_medium().child("Idle Cleanup"))
+          .child(
+            div()
+              .id("idle-title")
+              .font_medium()
+              .tooltip("Excludes sleep · keeps 1 tab/space · skips agents")
+              .child("Idle Cleanup"),
+          )
           .child(
             div()
               .id("idle-toggle")
@@ -429,117 +489,120 @@ export default class IdleCleanup extends View {
               .cursor_pointer()
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_click(() => writeConfig({ enabled: !cfg.enabled }))
-              .child(cfg.enabled ? "On" : "Paused"),
+              .child(cfg.enabled ? "On" : "Off"),
           ),
       )
       .child(
-        h_flex()
+        v_flex()
           .gap(4)
-          .items_center()
-          .children(
-            PRESET_HOURS.map((h) => {
-              const active = cfg.hours === h;
-              return div()
-                .id(`idle-hours-${h}`)
-                .flex_1()
-                .h(24)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(5)
-                .text_size(11.5)
-                .bg(active ? t.selected : t.surface)
-                .text_color(active ? t.foreground : t.dim)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .on_click(() => writeConfig({ hours: h, enabled: true }))
-                .child(`${h}h`);
-            }),
+          .child(div().text_size(11).text_color(t.dim).child("Auto-close idle tabs after"))
+          .child(
+            h_flex()
+              .gap(4)
+              .items_center()
+              .children(
+                PRESET_HOURS.map((h) => {
+                  const active = cfg.hours === h;
+                  return div()
+                    .id(`idle-hours-${h}`)
+                    .flex_1()
+                    .h(24)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(5)
+                    .text_size(11.5)
+                    .bg(active ? t.selected : t.surface)
+                    .text_color(active ? t.foreground : t.dim)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                    .on_click(() => {
+                      writeConfig({ hours: h, enabled: true });
+                      run("idle-cleanup.sweep");
+                    })
+                    .child(`${h}h`);
+                }),
+              ),
           ),
       )
       .child(div().h(1).flex_none().bg(t.border))
-      .child(
-        h_flex()
-          .items_center()
-          .justify_between()
-          .text_size(11)
-          .text_color(t.dim)
-          .child("Idle shells")
-          .child(String(items.length)),
-      )
       .child(
         v_flex()
           .id("idle-list")
-          .flex_1()
-          .min_h(0)
           .gap(2)
-          .overflow_y_scrollbar()
-          .when(items.length === 0, (el) =>
-            el.child(div().py(8).text_size(11.5).text_color(t.dim).child("No idle shell terminals")),
-          )
-          .children(
-            items.map((item) =>
-              h_flex()
-                .id(`idle-row-${item.pane}`)
-                .h(26)
-                .px(6)
-                .gap(6)
-                .flex_none()
-                .items_center()
-                .rounded(5)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .on_click(() => {
-                  run("pane.focus", { pane: item.pane });
-                  closeOverlay(overlayId);
-                })
-                .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(`${item.spaceName} › ${item.label}`))
-                .when(item.keptByFloor, (el) =>
-                  el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("keep")),
-                )
-                .child(div().flex_none().text_size(11).text_color(t.dim).child(formatDuration(item.idleMs))),
-            ),
-          ),
-      )
-      .child(div().h(1).flex_none().bg(t.border))
-      .child(
-        v_flex()
-          .gap(6)
-          .child(div().text_size(10.5).text_color(t.dim).child("Excludes sleep · keeps 1 tab/space"))
-          .when(cleanableCount > 0, (el) =>
+          .when(candidates.length === 0, (el) =>
             el.child(
               h_flex()
-                .id("idle-clean-now")
-                .h(28)
-                .items_center()
+                .py(6)
                 .justify_center()
-                .rounded(6)
-                .bg(t.solid)
-                .text_size(12)
-                .font_medium()
-                .text_color(t.solid_foreground)
-                .cursor_pointer()
-                .hover((s) => s.opacity(0.9))
-                .on_click(() => {
-                  run("idle-cleanup.clean");
-                  closeOverlay(overlayId);
-                })
-                .child(`Clean ${cleanableCount} idle now`),
-            ),
-          )
-          .when(cleanableCount === 0, (el) =>
-            el.child(
-              h_flex()
-                .h(26)
-                .items_center()
-                .justify_center()
-                .rounded(6)
-                .bg(t.surface)
                 .text_size(11.5)
                 .text_color(t.dim)
-                .child("No extra idle shells"),
+                .child("No idle tabs"),
             ),
+          )
+          .when(candidates.length > 0, (el) =>
+            el
+              .h(Math.min(candidates.length * 28, 168))
+              .overflow_y_scrollbar()
+              .children(
+                candidates.map((item) => {
+                  const due = item.idleMs >= limitMs;
+                  return h_flex()
+                    .id(`idle-row-${item.pane}`)
+                    .h(26)
+                    .px(6)
+                    .gap(6)
+                    .flex_none()
+                    .items_center()
+                    .rounded(5)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .on_click(() => {
+                      run("pane.focus", { pane: item.pane });
+                      closeOverlay(overlayId);
+                    })
+                    .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(`${item.spaceName} › ${item.label}`))
+                    .child(
+                      div()
+                        .flex_none()
+                        .text_size(11)
+                        .text_color(due ? t.foreground : t.dim)
+                        .child(`${formatDuration(item.idleMs)} / ${cfg.hours}h`),
+                    );
+                }),
+              ),
           ),
+      )
+      .when(Boolean(lastClosed), (el) =>
+        el.child(
+          div()
+            .min_w(0)
+            .truncate()
+            .text_size(10.5)
+            .text_color(t.dim)
+            .child(`Last: ${lastClosed.spaceName} › ${lastClosed.label} · ${formatClockTime(lastClosed.at)}`),
+        ),
+      )
+      .when(candidates.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .id("idle-clean-now")
+            .h(28)
+            .items_center()
+            .justify_center()
+            .rounded(6)
+            .bg(t.solid)
+            .text_size(12)
+            .font_medium()
+            .text_color(t.solid_foreground)
+            .cursor_pointer()
+            .hover((s) => s.opacity(0.9))
+            .on_click(() => {
+              run("idle-cleanup.clean");
+              closeOverlay(overlayId);
+            })
+            .child(`Clean ${candidates.length} now`),
+        ),
       );
   }
 
