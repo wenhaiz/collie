@@ -14,6 +14,7 @@ A [Herdr](https://herdr.dev) layout that replaces the horizontal tab bar with a 
 - The Changes panel stacks every changed file as a collapsible diff card; cards start folded, and the summary cluster at the right of the header (file count, totals, expand/collapse-all icon) toggles them all. The filter sits in the header row; the commit bar stays at the bottom. Diff content is selectable (drag, double/triple-click, Shift+click, `Cmd/Ctrl+A`, `Cmd/Ctrl+C` copies code without line numbers or `+/−` marks). A file's header stays pinned at the top of the list while its diff scrolls under it, and the next file's header pushes it off; folded cards just scroll.
 - The bottom bar shows the focused terminal's folder and live git branch.
 - The pane header shows the current tab's task name as a dim subtitle.
+- When an agent finishes or needs you while Herdr is not the active app, a macOS notification is posted as well as the in-app toast; clicking it brings Herdr forward on that agent. Needs `brew install terminal-notifier` and notifications allowed for terminal-notifier in System Settings; only notifications with an `agent.focus` action are forwarded, and other in-app notifications stay in-app only.
 - The sidebar collapses to a 44px icon rail; the Herdr logo stays at the top and unfolds it.
 - The Agents section collapses to a 28px summary row (`Working 2`, `Needs you 1`, `Done 2`, …) and gets its height back when expanded.
 
@@ -28,9 +29,9 @@ cp -R mods/* ~/.config/herdr-app/mods/
 herdr-app do layout.switch --name vertical-tabs
 ```
 
-The copy is additive: it only adds this layout and its eight mods. Herdr redraws itself live, so no restart is needed.
+The copy is additive: it only adds this layout and its nine mods. Herdr redraws itself live, so no restart is needed.
 
-Requirements: Herdr 0.1.15 or newer. The layout uses our `vertical-changes` (a fork of the shipped `changes`), the shipped `files` and `menu` mods, plus icons from the shipped `mods/workspace-chrome/`.
+Requirements: Herdr 0.1.16 or newer. The layout uses our `vertical-changes` (a fork of the shipped `changes`), `sys-toast` (wrapping a copy of the shipped `toast` from 0.1.21), the shipped `files` and `menu` mods, plus icons from the shipped `mods/workspace-chrome/`.
 
 ## Standalone mod: `idle-cleanup`
 
@@ -60,4 +61,4 @@ Mount it as a visible block (for example in a bottom bar) so its background swee
 
 ## License
 
-Apache-2.0. `agents-fold`, `chrome-fold`, `pane-cwdless`, `status-cwd` and `vertical-changes` are derived from Herdr's shipped mods; `vertical-tabs`, `panel-toggles` and `idle-cleanup` are original.
+Apache-2.0. `agents-fold`, `chrome-fold`, `pane-cwdless`, `status-cwd` and `vertical-changes` are derived from Herdr's shipped mods; `sys-toast` wraps a copy of the shipped `toast`; `vertical-tabs`, `panel-toggles` and `idle-cleanup` are original.

@@ -174,5 +174,6 @@
     12,
     16
   ],
+  "toast": "sys-toast",
   "preview": "layouts/vertical-tabs.svg"
 }
