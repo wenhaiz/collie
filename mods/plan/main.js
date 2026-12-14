@@ -183,15 +183,11 @@ export default class PlanView extends View {
 
     const t = theme();
     this.editorDark = isDarkTheme(t);
-    this.editorState = EditorState.new({
-      language: "markdown",
-      readonly: true,
-      soft_wrap: true,
-      value: "",
-      syntax: makeSyntax(t),
-    });
+    this.editorState = null;
     this.editorFileKey = "";
     this.editorText = "";
+    this.editorSyncPending = false;
+    this.closed = false;
 
     if (checking()) return;
 
@@ -231,11 +227,11 @@ export default class PlanView extends View {
   }
 
   close() {
+    this.closed = true;
     this.cancelWatches();
     this.commentInput?.release();
     this.commentInput = null;
-    this.editorState?.release();
-    this.editorState = null;
+    this.releaseEditorState();
   }
 
   isPanelActive() {
@@ -268,9 +264,16 @@ export default class PlanView extends View {
     return mode;
   }
 
+  isRawMode() {
+    if (this.isOverlay) {
+      return getViewMode(this.currentSpaceId()) === "raw";
+    }
+    return this.effectiveViewMode() === "raw";
+  }
+
   setMode(mode, cx) {
     setViewMode(this.currentSpaceId(), mode);
-    if (mode === "raw") this.syncEditorValue();
+    this.safeSyncEditorValue();
     cx.notify();
   }
 
@@ -503,7 +506,7 @@ export default class PlanView extends View {
         this.relTimeLabel = "";
         this.loadError = null;
         this.clearDraftState();
-        this.syncEditorValue();
+        this.safeSyncEditorValue();
       }
 
       if (seq === this.scanSeq && expectedKey === this.locKey) {
@@ -546,7 +549,7 @@ export default class PlanView extends View {
         if (resetMeta) {
           this.rawText = "";
           this.parsed = parsePlanMarkdown("");
-          this.syncEditorValue();
+          this.safeSyncEditorValue();
         }
         return;
       }
@@ -598,14 +601,15 @@ export default class PlanView extends View {
           }
         }
       }
-
-      this.syncEditorValue();
     } catch (err) {
       if (seq === this.readSeq) {
         this.loadError = `读取失败：${String(err)}`;
       }
     } finally {
       if (seq === this.readSeq) {
+        if (!this.loadError) {
+          this.safeSyncEditorValue();
+        }
         this.loading = false;
         const activeKey = this.activeFile ? fileKey(this.activeFile.path, this.activeFile.on) : "";
         if (activeKey === key && this.locKey) {
@@ -626,7 +630,35 @@ export default class PlanView extends View {
     }
   }
 
+  releaseEditorState() {
+    const prev = this.editorState;
+    this.editorState = null;
+    this.editorFileKey = "";
+    this.editorText = "";
+    try {
+      prev?.release();
+    } catch {}
+  }
+
+  createEditorState(t, text) {
+    return EditorState.new({
+      language: "markdown",
+      readonly: true,
+      soft_wrap: true,
+      value: text,
+      syntax: makeSyntax(t),
+    });
+  }
+
   syncEditorValue() {
+    if (this.closed) return;
+    if (!this.isRawMode()) {
+      if (this.editorState) {
+        this.releaseEditorState();
+      }
+      return;
+    }
+
     const t = theme();
     const dark = isDarkTheme(t);
     const key = this.activeFile ? fileKey(this.activeFile.path, this.activeFile.on) : "";
@@ -635,24 +667,34 @@ export default class PlanView extends View {
       : this.rawText;
 
     if (!this.editorState || dark !== this.editorDark) {
-      this.editorState?.release();
+      this.releaseEditorState();
+      const next = this.createEditorState(t, text);
+      this.editorState = next;
       this.editorDark = dark;
-      this.editorState = EditorState.new({
-        language: "markdown",
-        readonly: true,
-        soft_wrap: true,
-        value: text,
-        syntax: makeSyntax(t),
-      });
       this.editorFileKey = key;
       this.editorText = text;
       return;
     }
 
     if (this.editorFileKey !== key || this.editorText !== text) {
-      this.editorState.set_value(text);
+      try {
+        this.editorState.set_value(text);
+      } catch {
+        this.releaseEditorState();
+        const next = this.createEditorState(t, text);
+        this.editorState = next;
+        this.editorDark = dark;
+      }
       this.editorFileKey = key;
       this.editorText = text;
+    }
+  }
+
+  safeSyncEditorValue() {
+    try {
+      this.syncEditorValue();
+    } catch (err) {
+      console.log(`plan: syncEditorValue failed: ${String(err)}`);
     }
   }
 
@@ -681,11 +723,12 @@ export default class PlanView extends View {
         this.relTimeLabel = "";
         this.loadError = null;
         this.clearDraftState();
-        this.syncEditorValue();
+        this.safeSyncEditorValue();
         cx.notify();
       }
     } else if (this.activeFile) {
       this.comments = getComments(nextKey);
+      this.safeSyncEditorValue();
       cx.notify();
     }
   }
@@ -2123,11 +2166,14 @@ export default class PlanView extends View {
         }
         if (panelActive) {
           cx.spawn(async (cx) => {
+            await cx.sleep(0);
+            if (this.closed || this.locKey !== key) return;
             if (keyChanged && !this.draftText) {
               this.commentInput?.set_value("");
             }
             if (cacheHit) {
-              this.syncEditorValue();
+              this.safeSyncEditorValue();
+              cx.notify();
             }
             await this.discoverAndLoad(cx, { silent: cacheHit, fromRender: true });
           });
@@ -2137,12 +2183,32 @@ export default class PlanView extends View {
         if (rev !== this.lastSharedRev) {
           this.lastSharedRev = rev;
           cx.spawn(async (cx) => {
+            await cx.sleep(0);
+            if (this.closed) return;
             this.applySharedChanges(cx);
           });
-        } else if (darkChanged) {
+        } else if (panelActive && this.isRawMode() && (!this.editorState || darkChanged) && !this.editorSyncPending) {
+          this.editorSyncPending = true;
           cx.spawn(async (cx) => {
-            this.syncEditorValue();
-            cx.notify();
+            try {
+              await cx.sleep(0);
+              if (this.closed) return;
+              this.safeSyncEditorValue();
+              cx.notify();
+            } finally {
+              this.editorSyncPending = false;
+            }
+          });
+        } else if (!this.isRawMode() && this.editorState && !this.editorSyncPending) {
+          this.editorSyncPending = true;
+          cx.spawn(async (cx) => {
+            try {
+              await cx.sleep(0);
+              if (this.closed) return;
+              this.safeSyncEditorValue();
+            } finally {
+              this.editorSyncPending = false;
+            }
           });
         }
       }
