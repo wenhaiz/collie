@@ -1,6 +1,6 @@
 # Collie
 
-A herding-dog layout and mod suite for [Herdr](https://herdr.dev) — replaces the horizontal tab bar with a multi-machine vertical directory tree (machines → spaces → tabs), pairs it with Plan and scrolling Changes panels, auto-names tabs after agent conversations, forwards macOS notifications, and cleans up idle shells.
+A companion layout and mod suite for [Herdr](https://herdr.dev) that keeps your spaces, tabs, and agents in order — replaces the horizontal tab bar with a multi-machine vertical directory tree (machines → spaces → tabs), pairs it with Plan and scrolling Changes panels, auto-names tabs after agent conversations, forwards macOS notifications, and cleans up idle shells.
 
 ![Collie](preview.png)
 
