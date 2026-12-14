@@ -17,6 +17,7 @@ function find(node, id) {
 const PANELS = [
   { id: "files", label: "Files", icon: "mods/files/file.svg" },
   { id: "changes", label: "Changes", icon: "mods/changes/changes.svg" },
+  { id: "plan", label: "Plan", icon: "mods/plan/plan.svg" },
 ];
 
 export default class PanelToggles extends View {

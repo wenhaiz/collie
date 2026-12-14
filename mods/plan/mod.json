@@ -1,0 +1,22 @@
+{
+  "place": "none",
+  "title": "Plan",
+  "overlay": {
+    "kind": "dialog",
+    "width": 0.82,
+    "height": 0.85
+  },
+  "palette": [
+    {
+      "title": "Open Plan reader dialog",
+      "command": "mod.open",
+      "args": { "name": "plan" },
+      "words": "plan markdown dialog preview review"
+    },
+    {
+      "title": "Toggle Plan panel",
+      "command": "plan.toggle",
+      "words": "plan markdown sidebar panel"
+    }
+  ]
+}

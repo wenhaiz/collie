@@ -104,6 +104,13 @@
                       "content": {
                         "mod": "vertical-changes"
                       }
+                    },
+                    {
+                      "id": "plan",
+                      "type": "block",
+                      "content": {
+                        "mod": "plan"
+                      }
                     }
                   ],
                   "active": "files"
@@ -152,7 +159,7 @@
                 "mod": "panel-toggles"
               },
               "size": {
-                "px": 146
+                "px": 208
               }
             }
           ]
