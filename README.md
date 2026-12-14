@@ -1,8 +1,8 @@
-# Herdr — Vertical Tabs
+# Collie
 
-A [Herdr](https://herdr.dev) layout that replaces the horizontal tab bar with a vertical directory tree: machines → spaces → tabs. Click a space and its tabs unfold underneath it.
+A herding-dog layout and mod suite for [Herdr](https://herdr.dev) — replaces the horizontal tab bar with a multi-machine vertical directory tree (machines → spaces → tabs), pairs it with Plan and scrolling Changes panels, auto-names tabs after agent conversations, forwards macOS notifications, and cleans up idle shells.
 
-![Vertical Tabs](preview.png)
+![Collie](preview.png)
 
 ## What it changes
 
@@ -24,10 +24,10 @@ A [Herdr](https://herdr.dev) layout that replaces the horizontal tab bar with a 
 Copy the layout and mods into your Herdr home:
 
 ```sh
-cp layouts/vertical-tabs.json ~/.config/herdr-app/layouts/
-cp layouts/vertical-tabs.svg  ~/.config/herdr-app/layouts/
+cp layouts/collie.json ~/.config/herdr-app/layouts/
+cp layouts/collie.svg  ~/.config/herdr-app/layouts/
 cp -R mods/* ~/.config/herdr-app/mods/
-herdr-app do layout.switch --name vertical-tabs
+herdr-app do layout.switch --name collie
 ```
 
 The copy is additive: it only adds this layout and its ten mods. Herdr redraws itself live, so no restart is needed.

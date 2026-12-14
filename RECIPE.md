@@ -1,8 +1,8 @@
-# Vertical Tabs
+# Collie
 
-A Herdr layout that turns the left sidebar into a directory tree: machines, then spaces as folders, then tabs listed underneath the space they belong to. There is no horizontal tab bar; the tree is the only tab UI. Files and Changes open from the bottom right, and the bottom status bar shows the focused terminal's folder and live git branch.
+A Herdr layout and mod suite that turns the left sidebar into a directory tree: machines, then spaces as folders, then tabs listed underneath the space they belong to. There is no horizontal tab bar; the tree is the only tab UI. Files and Changes open from the bottom right, and the bottom status bar shows the focused terminal's folder and live git branch.
 
-![Vertical Tabs](preview.png)
+![Collie](preview.png)
 
 ## What you see
 
@@ -35,7 +35,7 @@ A Herdr layout that turns the left sidebar into a directory tree: machines, then
 
 ## Built from
 
-`layouts/vertical-tabs.json` — root is a `row`:
+`layouts/collie.json` — root is a `row`:
 
 - column `sidebar` (280px, min 44, max 560, resizable, `chrome` background):
   - block `brand`, 46px, `window_drag: true`, mod `chrome-fold`.
@@ -46,7 +46,7 @@ A Herdr layout that turns the left sidebar into a directory tree: machines, then
     - block `main`, `{ "tab": "active" }`, pane frame with `header` mod `pane-cwdless` (30px, top, reveal always), radius 10, gap 8, lone, background/border (no focus ring).
     - column `panel`, hidden, 368px, min 280, max 900 → stack `panel-body` (`active: "files"`) with blocks `files`, `vertical-changes` and `plan`.
   - row `bottom`, 28px: block `status` (weight 1, mod `status-cwd`), block `idle-cleanup` (56px, mod `idle-cleanup`), and block `panel-toggles` (208px).
-- Root: `titlebar: "none"`, `traffic_lights: [12, 16]`, `background: "canvas"`, `terminal_padding: [14, 12]`, `toast: "sys-toast"`, `preview: "layouts/vertical-tabs.svg"`.
+- Root: `titlebar: "none"`, `traffic_lights: [12, 16]`, `background: "canvas"`, `terminal_padding: [14, 12]`, `toast: "sys-toast"`, `preview: "layouts/collie.svg"`.
 
 Mods:
 
@@ -77,12 +77,12 @@ Shipped mods used as-is: `files`, `menu`; many icons come from the shipped `mods
 - The 44px rail is narrower than the macOS traffic-light area, so the window buttons float over the top of the rail. Change the collapse target back to 76px (and the sidebar `min`) if that matters.
 - `status-cwd` shows a branch only when the focused pane's live folder is in a git repo; the home space shows only `~`.
 - There is no `keys.json`; everything uses Herdr's default shortcuts.
-- `preview.png` is for the listing; `layouts/vertical-tabs.svg` is the smaller preview Herdr shows in Settings.
+- `preview.png` is for the listing; `layouts/collie.svg` is the smaller preview Herdr shows in Settings.
 
 ## Done when
 
 - `herdr-app check` passes for every bundled mod (`vertical-tabs`, `agents-fold`, `chrome-fold`, `pane-cwdless`, `status-cwd`, `vertical-changes`, `panel-toggles`, `idle-cleanup`, `sys-toast`, `plan`).
-- Copying `layouts/` and `mods/` into `~/.config/herdr-app` and running `herdr-app do layout.switch --name vertical-tabs` shows the space/tab tree (and machine pages + bottom icon pager when multiple machines exist), with no horizontal tab bar.
+- Copying `layouts/` and `mods/` into `~/.config/herdr-app` and running `herdr-app do layout.switch --name collie` shows the space/tab tree (and machine pages + bottom icon pager when multiple machines exist), with no horizontal tab bar.
 - Clicking a space expands its tabs; clicking a tab shows it; only the shown space and its current tab (or collapsed active space) are highlighted.
 - Right-click on a space or tab opens a menu; double-clicking a tab renames it; the hover `+` on a space starts a terminal in that space.
 - The bottom bar shows the focused folder and branch, and Files / Changes / Plan open and close the right panel and are remembered per space.
