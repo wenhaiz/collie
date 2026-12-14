@@ -33,7 +33,7 @@ export default class WorkspaceChrome extends View {
   render() {
     const t = theme();
     const collapsed = narrow();
-    const logo = image("frame/welcome/herdr.png").size(20).rounded(5);
+    const logo = image("mods/chrome-fold/collie.svg").size(20).rounded(5);
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 4 : 14).pr(collapsed ? 0 : 10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(collapsed, el => el.child(div().id("sidebar-unfold").flex_none().p(2).rounded(6)
