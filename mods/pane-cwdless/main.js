@@ -1,8 +1,9 @@
 // A pane's header, for layouts that frame their panes:
 //   { "tab": "active", "pane": { "header": { "content": { "mod": "pane-cwdless" } } } }
-// Shows the program's icon (the app's program table), the agent's name or
-// the terminal's title, the tab's task name as a subtitle, and blocked/done
-// status; buttons split, zoom and close this pane. Props from the app:
+// Shows the program's icon (the app's program table), the tab's task name
+// (or the agent/program name when unnamed), the agent/program name as a dim
+// subtitle when a task name is present, and blocked/done status; buttons split,
+// zoom and close this pane. Props from the app:
 // { pane, terminal }. Click: focus the pane. The folder lives in the bottom
 // status bar instead. Working is shown in the tree and Agents list, not here.
 
@@ -63,7 +64,9 @@ export default class Pane extends View {
     // The tab carries the task name; its auto-title often leads with the index.
     const tab = spaces().flatMap((s) => s.tabs ?? []).find((t) => t.id === p.tab);
     const task = (tab?.name ?? "").replace(/^\d+\s*·\s*/, "");
-    const subtitle = task && task !== name ? task : "";
+    const hasTask = Boolean(task && task !== name);
+    const primary = hasTask ? task : name;
+    const secondary = hasTask ? name : "";
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
@@ -82,9 +85,9 @@ export default class Pane extends View {
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
-      .child(div().flex_none().truncate().max_w(260).font_medium().text_color(t.foreground).child(name))
-      .when(Boolean(subtitle), (el) => el.child(
-        div().min_w(0).max_w(420).truncate().text_size(11.5).text_color(t.dim).child(subtitle)))
+      .child(div().min_w(0).max_w(420).truncate().font_medium().text_color(t.foreground).child(primary))
+      .when(Boolean(secondary), (el) => el.child(
+        div().flex_none().truncate().max_w(260).text_size(11.5).text_color(t.dim).child(secondary)))
       .child(div().flex_1())
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
