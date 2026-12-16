@@ -380,6 +380,15 @@ export default class SpaceTree extends View {
     if (next !== curIdx) this.selectMachine(groups[next] ?? "", cx);
   }
 
+  // Fold every space of machine `m` (null: this computer) back to its row.
+  collapseMachine(m, cx) {
+    for (const space of spaces()) {
+      if ((space.machine ?? null) === m) this.open.delete(space.id);
+    }
+    this.persist();
+    cx.notify();
+  }
+
   expand(id, open, cx) {
     if (open) this.open.add(id);
     else this.open.delete(id);
@@ -500,6 +509,8 @@ export default class SpaceTree extends View {
     const login = m && info?.state === "needs_login" ? `hc machine login ${m}` : null;
     const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(12).flex_none().text_color(t.dim);
     const dot = div().size(5).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim);
+    // Collapse-all does something only while one of the machine's spaces shows its tabs.
+    const anyExpanded = spaces().some((s) => (s.machine ?? null) === m && this.open.has(s.id) && (s.tabs?.length ?? 0) > 0);
     return h_flex().id(`machine-header-${key}`)
       .h(28).flex_none().pl(12).pr(11).gap(6).items_center().text_size(12).text_color(t.muted)
       .when(Boolean(login), (el) => el.tooltip(login))
@@ -507,6 +518,15 @@ export default class SpaceTree extends View {
       .child(icon)
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(m ?? "This computer"))
       .when(Boolean(state), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child(state)))
+      .child(div().id(`machine-fold-${key}`).size(20).flex_none().flex().items_center().justify_center().rounded(4)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .when(anyExpanded, (el) => el.text_color(t.dim)
+          .cursor_pointer()
+          .tooltip("Collapse all spaces")
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.collapseMachine(m, cx); }))
+        .when(!anyExpanded, (el) => el.text_color(t.dim).opacity(0.35).cursor_default())
+        .child(svg("mods/vertical-tabs/chevrons-down-up.svg").size(12)))
       .child(div().id(`machine-new-${key}`).size(20).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim)
         .cursor_pointer()
         .tooltip(m ? `New space on ${m}` : "New space")
