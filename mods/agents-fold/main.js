@@ -69,6 +69,7 @@ const kidStatus = (k, listed) => {
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
+  { id: "machine", label: "Grouped by machine", icon: "server" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
@@ -279,9 +280,15 @@ export default class Agents extends View {
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
+    const byMachine = sort.id === "machine";
+    // An agent's machine: its space's, or the address prefix (`vps/t7`); null is this computer.
+    const spaceMachine = new Map(spaces().map((s) => [s.id, s.machine ?? null]));
+    const machineOf = (a) => spaceMachine.get(a.space) ?? (a.address.includes("/") ? a.address.split("/")[0] : null);
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+    // This computer first, then machines by name; within a machine, the usual order.
+    if (byMachine) list = [...list].sort((x, y) => (machineOf(x) ?? "").localeCompare(machineOf(y) ?? ""));
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
@@ -351,8 +358,8 @@ export default class Agents extends View {
     const row = (a, i, subs = []) => {
       const pic = icon(a.program, 16, t.foreground);
       const more = detail.get(a.address);
-      // An agent on another machine (`vps/t7`) says which.
-      const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      // An agent on another machine says which, unless a machine header already does.
+      const machine = byMachine && !a.pinned ? null : machineOf(a);
       if (collapsed) {
         return h_flex()
           .id(`ag-${a.address}`)
@@ -387,10 +394,10 @@ export default class Agents extends View {
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
-      // Without a space header above (priority, pinned) the row names its space.
-      const full = byPriority || isPinned;
+      // Without a space header above (priority, machine, pinned) the row names its space.
+      const full = byPriority || byMachine || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
-      // In priority and pinned lists the space names the row and the tab title
+      // In priority, machine and pinned lists the space names the row and the tab title
       // gets a second line; grouped under a space, the title is the row itself.
       const second = full && more ? more : null;
       return h_flex()
@@ -427,14 +434,18 @@ export default class Agents extends View {
           .when(Boolean(second), (el) => el.child(div().min_w(0).truncate().line_height("13px").text_size(11.5).text_color(t.dim).child(second))))
     };
 
-    // Groups in list order: spaces (grouped) or priority sections. Agents of a
-    // space are next to each other in agents(), so neighbours make a group.
+    // Groups in list order: spaces, machines or priority sections. Agents of a
+    // space are next to each other in agents(), and so, once sorted, are those
+    // of a machine, so neighbours make a group.
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
     for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+      const m = machineOf(a);
+      const id = byPriority ? `sec-${r}` : byMachine ? `mc-${m ?? ""}` : `sp-${a.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
-      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+      else if (byPriority) groups.push({ id, label: SECTION[r], status: SECTION_STATUS[r], members: [a] });
+      else if (byMachine) groups.push({ id, label: m ?? "This computer", icon: m ? "server" : "monitor", status: null, members: [a] });
+      else groups.push({ id, label: a.space_name || "", status: null, members: [a] });
     }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
@@ -457,8 +468,9 @@ export default class Agents extends View {
           open ? this.folded.add(g.id) : this.folded.delete(g.id);
           cx.notify();
         })
+        .when(Boolean(g.icon), (el) => el.child(svg(`mods/workspace-chrome/${g.icon}.svg`).size(12).flex_none().text_color(t.dim)))
         .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
-        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
+        .when(byPriority || Boolean(g.icon) || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
@@ -498,7 +510,7 @@ export default class Agents extends View {
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => {
                   cx.stop_propagation();
-                  openOverlay({ mod: "agents-fold", kind: "popup", width: 200, height: 140, props: { sortMenu: true } });
+                  openOverlay({ mod: "agents-fold", kind: "popup", width: 200, height: 172, props: { sortMenu: true } });
                 })
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
