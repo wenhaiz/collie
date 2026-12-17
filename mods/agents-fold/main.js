@@ -398,8 +398,10 @@ export default class Agents extends View {
       const full = byPriority || byMachine || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       // In priority, machine and pinned lists the space names the row and the tab title
-      // gets a second line; grouped under a space, the title is the row itself.
-      const second = full && more ? more : null;
+      // gets a second line; grouped under a space, the title is the row itself and any
+      // remote machine name moves to the second line so it doesn't crowd the title.
+      const inlineMachine = full ? machine : null;
+      const second = full ? more : machine;
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -426,7 +428,7 @@ export default class Agents extends View {
         .child(v_flex().flex_1().min_w(0)
           .child(h_flex().w_full().min_w(0).items_center().gap(9)
             .child(div().flex_1().min_w(0).truncate().line_height("15px").text_color(idle ? t.muted : t.foreground).child(name))
-            .when(Boolean(machine), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(machine)))
+            .when(Boolean(inlineMachine), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(inlineMachine)))
             .when(subs.length > 0, el => el.child(fold(a, subs)))
             .when(this.hovered === a.address, el => el.child(pin))
             .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
