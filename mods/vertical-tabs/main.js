@@ -22,7 +22,7 @@ const AUTO_NAME = /^(?:[^\s/]+\/)?(?:(?:t|tb)[0-9a-z]+|\d+)(?: · .*)?$/;
 // window), still treat them as auto-names rather than hand-set titles.
 const SHELL_NAME = /^(?:shell|zsh|bash|fish|sh|nu|pwsh)$/;
 const AGY_LSOF = 'lsof -Fn -a -c agy +d "$HOME/.gemini/antigravity-cli/presence" 2>/dev/null || true';
-const AGY_SQLITE = 'sqlite3 -json -cmd ".timeout 1000" "$HOME/.gemini/antigravity-cli/conversation_summaries.db" "$1" 2>/dev/null || true';
+const AGY_SQLITE = 'sqlite3 -json -cmd ".timeout 1000" "$HOME/.gemini/antigravity-cli/conversation_summaries.db" "$1" 2>/dev/null';
 // Below this the sidebar is a rail: icons only, names in tooltips.
 const NARROW = 170;
 // Avatar colors shared with the shipped spaces mod, one strong color per hue.
@@ -92,7 +92,7 @@ export default class SpaceTree extends View {
     this.machineStates = new Map(); // machine name -> state from hc machine ls
     this.renameAttempts = new Map(); // tab.id -> { name, at, count }
     this.autoNames = JSON.parse(localStorage.getItem(NAMES) ?? "{}");
-    this.agyTitles = new Map(); // terminal address -> conversation title
+    this.agyTitles = new Map(); // terminal address -> { title, pid }
     this.agyBusy = false;
     if (!checking()) {
       this.refreshMachines(cx);
@@ -123,6 +123,12 @@ export default class SpaceTree extends View {
       || (pane?.app === "antigravity" && Boolean(pane?.status));
   }
 
+  agyPid(term) {
+    if (term?.foreground?.name === "agy") return term.foreground.pid ?? null;
+    if (!term?.foreground) return term?.pid ?? null;
+    return null;
+  }
+
   // Antigravity CLI (agy) does not set an OSC terminal title; map each running
   // agy process via its presence lock file to its conversation summary title.
   refreshAgyTitles(cx) {
@@ -131,32 +137,40 @@ export default class SpaceTree extends View {
     const ts = new Map(terminals().map((t) => [t.address, t]));
     const ready = this.readyMachines();
     const activeAddrs = new Set(ps.map((p) => p.terminal).filter(Boolean));
+    const agyAddrs = new Set();
+    const unreadyAddrs = new Set();
     const byMachine = new Map();
     for (const space of spaces()) {
       const machine = space.machine ?? null;
-      if (!ready.has(machine ?? "")) continue;
+      const isReady = ready.has(machine ?? "");
       for (const tab of space.tabs ?? []) {
         for (const pane of ps) {
           if (pane.tab !== tab.id || !pane.terminal) continue;
+          if (!isReady) {
+            unreadyAddrs.add(pane.terminal);
+            continue;
+          }
           const term = ts.get(pane.terminal);
           if (!this.isAgy(pane, term)) continue;
-          const pid = term?.foreground?.pid ?? term?.pid;
+          agyAddrs.add(pane.terminal);
+          const pid = this.agyPid(term);
           if (!pid) continue;
           if (!byMachine.has(machine)) byMachine.set(machine, []);
           byMachine.get(machine).push({ address: pane.terminal, pid });
         }
       }
     }
+    const keepAddr = (addr) => activeAddrs.has(addr) && (agyAddrs.has(addr) || unreadyAddrs.has(addr));
     if (!byMachine.size) {
       for (const addr of this.agyTitles.keys()) {
-        if (!activeAddrs.has(addr)) this.agyTitles.delete(addr);
+        if (!keepAddr(addr)) this.agyTitles.delete(addr);
       }
       return;
     }
     this.agyBusy = true;
     cx.spawn(async () => {
       try {
-        const next = new Map([...this.agyTitles].filter(([addr]) => activeAddrs.has(addr)));
+        const next = new Map([...this.agyTitles].filter(([addr]) => keepAddr(addr)));
         for (const [machine, entries] of byMachine) {
           try {
             const opts = machine ? { on: machine, timeout: 5000 } : { timeout: 5000 };
@@ -177,24 +191,27 @@ export default class SpaceTree extends View {
             for (const { address, pid } of entries) {
               const cid = pidToConv.get(pid);
               if (cid) {
-                addrToConv.set(address, cid);
+                addrToConv.set(address, { cid, pid });
                 convIds.add(cid);
+              } else {
+                next.delete(address);
               }
             }
             if (!convIds.size) continue;
             const inList = [...convIds].map((id) => `'${id}'`).join(",");
             const sql = `SELECT conversation_id, title, preview FROM conversation_summaries WHERE conversation_id IN (${inList});`;
             const db = await exec("sh", ["-c", AGY_SQLITE, "_", sql], opts);
-            if (db.code !== 0 || !db.stdout.trim()) continue;
-            const rows = JSON.parse(db.stdout);
+            if (db.code !== 0) continue;
+            const rows = db.stdout.trim() ? JSON.parse(db.stdout) : [];
             const convToTitle = new Map();
             for (const row of rows) {
               const label = (row.title || row.preview || "").replace(/\s+/g, " ").trim();
               if (label) convToTitle.set(row.conversation_id, label);
             }
-            for (const [address, cid] of addrToConv) {
+            for (const [address, { cid, pid }] of addrToConv) {
               const label = convToTitle.get(cid);
-              if (label) next.set(address, label);
+              if (label) next.set(address, { title: label, pid });
+              else next.delete(address);
             }
           } catch {}
         }
@@ -232,17 +249,31 @@ export default class SpaceTree extends View {
         if (pane.terminal && (!term || term.state !== "live")) continue;
         const agy = this.isAgy(pane, term);
         const title = pane.title?.trim();
+        const prevAttempt = this.renameAttempts.get(tab.id);
+        // Follow the default names, idle shell names, and this mod's own; a hand-set name stays.
+        const last = this.autoNames[tab.id];
+        const follows = !tab.named
+          || (last !== undefined && last === tab.name)
+          || (prevAttempt !== undefined && prevAttempt.name === tab.name)
+          || AUTO_NAME.test(tab.name)
+          || SHELL_NAME.test(tab.name);
         let name;
         if (agy) {
-          const agyTitle = pane.terminal ? this.agyTitles.get(pane.terminal) : null;
+          const agyEntry = pane.terminal ? this.agyTitles.get(pane.terminal) : null;
+          const agyPid = this.agyPid(term);
+          if (agyEntry && agyPid && agyEntry.pid && agyEntry.pid !== agyPid) {
+            this.agyTitles.delete(pane.terminal);
+          }
+          const agyTitle = pane.terminal ? this.agyTitles.get(pane.terminal)?.title : null;
           if (agyTitle) {
             name = agyTitle;
-          } else if (!tab.named || AUTO_NAME.test(tab.name) || SHELL_NAME.test(tab.name)) {
+          } else if (follows) {
             name = pane.program?.name || "Antigravity";
           } else {
             continue;
           }
         } else {
+          if (pane.terminal) this.agyTitles.delete(pane.terminal);
           if (!title) continue;
           // Codex titles a terminal "conversation | folder | status"; the
           // conversation is the part worth a tab's name.
@@ -251,7 +282,6 @@ export default class SpaceTree extends View {
           const idle = !pane.program?.agent && (IDLE_TITLE.test(title) || AUTO_NAME.test(title));
           name = idle ? pane.program?.name ?? "shell" : shown;
         }
-        const prevAttempt = this.renameAttempts.get(tab.id);
         if (tab.name === name) {
           if (prevAttempt && prevAttempt.name === tab.name && this.autoNames[tab.id] !== tab.name) {
             this.autoNames[tab.id] = tab.name;
@@ -260,13 +290,6 @@ export default class SpaceTree extends View {
           this.renameAttempts.delete(tab.id);
           continue;
         }
-        // Follow the default names, idle shell names, and this mod's own; a hand-set name stays.
-        const last = this.autoNames[tab.id];
-        const follows = !tab.named
-          || (last !== undefined && last === tab.name)
-          || (prevAttempt !== undefined && prevAttempt.name === tab.name)
-          || AUTO_NAME.test(tab.name)
-          || SHELL_NAME.test(tab.name);
         if (!follows) continue;
         if (prevAttempt && prevAttempt.name === tab.name && this.autoNames[tab.id] !== tab.name) {
           this.autoNames[tab.id] = tab.name;
