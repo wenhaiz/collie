@@ -3,7 +3,7 @@
 // switching spaces shows that space's choice, and opening or closing records it.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, layout, run, spaces } from "herdr";
+import { theme, layout, run, spaces, panes, focused } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -16,7 +16,7 @@ function find(node, id) {
 
 const PANELS = [
   { id: "files", label: "Files", icon: "mods/files/file.svg" },
-  { id: "changes", label: "Changes", icon: "mods/changes/changes.svg" },
+  { id: "changes", label: "Git", icon: "mods/workspace-chrome/branch.svg" },
   { id: "plan", label: "Plan", icon: "mods/plan/plan.svg" },
 ];
 
@@ -73,18 +73,23 @@ export default class PanelToggles extends View {
   render() {
     const t = theme();
     const space = spaces().find((s) => s.active);
+    const branch = panes().find((p) => p.pane === focused()?.pane)?.branch ?? space?.branch;
     const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
     this.sync(space, panel, body);
     const on = (id) => panel && !panel.hidden && body?.active === id;
     return h_flex().size_full().items_center().justify_end().pr(8).gap(3)
       .bg(t.chrome).border_t(1).border_color(t.border)
-      .children(PANELS.map((p) => h_flex().id(`panel-${p.id}`)
-        .h(22).px(7).gap(5).flex_none().items_center().rounded(5).text_size(11.5)
-        .bg(on(p.id) ? t.selected : t.chrome)
-        .text_color(on(p.id) ? t.foreground : t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => this.toggle(p.id))
-        .child(svg(p.icon).size(13))
-        .child(div().child(p.label))));
+      .children(PANELS.map((p) => {
+        const label = p.id === "changes" ? (branch || p.label) : p.label;
+        return h_flex().id(`panel-${p.id}`)
+          .h(22).px(7).gap(5).flex_none().items_center().rounded(5).text_size(11.5)
+          .bg(on(p.id) ? t.selected : t.chrome)
+          .text_color(on(p.id) ? t.foreground : t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .when(p.id === "changes" && Boolean(branch), (el) => el.tooltip(`Git (${branch})`))
+          .on_click(() => this.toggle(p.id))
+          .child(svg(p.icon).size(13).flex_none())
+          .child(div().when(p.id === "changes", (el) => el.max_w(120).truncate()).child(label));
+      }));
   }
 }

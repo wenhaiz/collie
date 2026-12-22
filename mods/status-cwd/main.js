@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, theme, run, window, keys, focused, home } from "herdr";
+import { spaces, theme, run, window, keys, focused, home } from "herdr";
 
 // The focused terminal's folder, abbreviated at home as the pane header does.
 function folder(cwd) {
@@ -25,15 +25,12 @@ export default class WorkspaceStatus extends View {
     const t = theme();
     const space = spaces().find(s => s.active);
     const here = folder(focused()?.cwd) || folder(space?.folder);
-    // The focused terminal's live branch, not just the space's first one.
-    const branch = panes().find((p) => p.pane === focused()?.pane)?.branch ?? space?.branch;
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(here), el => el.child(h_flex().gap(6).items_center()
         .child(svg("mods/workspace-chrome/folder.svg").size(13))
         .child(div().max_w(420).truncate().child(here))))
-      .when(Boolean(branch), el => el.child(label("branch", branch)))
       .child(div().flex_1())
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
