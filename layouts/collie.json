@@ -99,10 +99,10 @@
                       }
                     },
                     {
-                      "id": "changes",
+                      "id": "git-panel",
                       "type": "block",
                       "content": {
-                        "mod": "vertical-changes"
+                        "mod": "git-panel"
                       }
                     },
                     {

@@ -16,7 +16,7 @@ import {
   spaceEffectiveFolder,
   loadLinkedReposMap,
   saveLinkedReposMap,
-} from "../mods/vertical-changes/linked-repos.js";
+} from "../mods/git-panel/linked-repos.js";
 
 const sorcery = { path: "/Users/wenhai/Code/sorcery", on: null };
 const firebolt = { path: "/Users/wenhai/Code/firebolt/", on: null };

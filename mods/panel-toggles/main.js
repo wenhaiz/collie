@@ -1,4 +1,4 @@
-// Files and Changes toggles for the right-hand panel, drawn at the window's
+// Files, Git and Plan toggles for the right-hand panel, drawn at the window's
 // bottom right. The panel is remembered per space, as the shipped tab bar did:
 // switching spaces shows that space's choice, and opening or closing records it.
 import { View, div, svg } from "gpui-kit";
@@ -16,13 +16,22 @@ function find(node, id) {
 
 const PANELS = [
   { id: "files", label: "Files", icon: "mods/files/file.svg" },
-  { id: "changes", label: "Git", icon: "mods/workspace-chrome/branch.svg" },
+  { id: "git-panel", label: "Git", icon: "mods/workspace-chrome/branch.svg" },
   { id: "plan", label: "Plan", icon: "mods/plan/plan.svg" },
 ];
 
 export default class PanelToggles extends View {
   init() {
-    this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
+    const raw = JSON.parse(localStorage.getItem("panels") ?? "{}");
+    let migrated = false;
+    for (const [k, v] of Object.entries(raw)) {
+      if (v === "changes") {
+        raw[k] = "git-panel";
+        migrated = true;
+      }
+    }
+    this.panels = raw;
+    if (migrated) localStorage.setItem("panels", JSON.stringify(this.panels));
     this.space = undefined;
     this.pending = null;
   }
@@ -80,16 +89,16 @@ export default class PanelToggles extends View {
     return h_flex().size_full().items_center().justify_end().pr(8).gap(3)
       .bg(t.chrome).border_t(1).border_color(t.border)
       .children(PANELS.map((p) => {
-        const label = p.id === "changes" ? (branch || p.label) : p.label;
+        const label = p.id === "git-panel" ? (branch || p.label) : p.label;
         return h_flex().id(`panel-${p.id}`)
           .h(22).px(7).gap(5).flex_none().items_center().rounded(5).text_size(11.5)
           .bg(on(p.id) ? t.selected : t.chrome)
           .text_color(on(p.id) ? t.foreground : t.dim)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .when(p.id === "changes" && Boolean(branch), (el) => el.tooltip(`Git (${branch})`))
+          .when(p.id === "git-panel" && Boolean(branch), (el) => el.tooltip(`Git (${branch})`))
           .on_click(() => this.toggle(p.id))
           .child(svg(p.icon).size(13).flex_none())
-          .child(div().when(p.id === "changes", (el) => el.max_w(120).truncate()).child(label));
+          .child(div().when(p.id === "git-panel", (el) => el.max_w(120).truncate()).child(label));
       }));
   }
 }

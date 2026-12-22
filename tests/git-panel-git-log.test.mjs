@@ -12,7 +12,7 @@ import {
   isLikelyCommitHash,
   buildGitLogArgs,
   parseCommitFiles,
-} from "../mods/vertical-changes/git-log.js";
+} from "../mods/git-panel/git-log.js";
 
 test("parseRefNames classifies HEAD, branches, tags, remotes, and skips remote HEAD", () => {
   assert.deepEqual(
@@ -146,21 +146,21 @@ test("buildGitLogArgs constructs scope, pagination, and grep flags", () => {
 
 test("parseCommitFiles merges name-status and numstat outputs including binary files", () => {
   const ns = [
-    "M", "mods/vertical-changes/main.js",
-    "A", "mods/vertical-changes/git-log.js",
+    "M", "mods/git-panel/main.js",
+    "A", "mods/git-panel/git-log.js",
     "D", "old file.png",
     "",
   ].join("\0");
   const num = [
-    "42\t10\tmods/vertical-changes/main.js",
-    "115\t0\tmods/vertical-changes/git-log.js",
+    "42\t10\tmods/git-panel/main.js",
+    "115\t0\tmods/git-panel/git-log.js",
     "-\t-\told file.png",
     "",
   ].join("\0");
 
   assert.deepEqual(parseCommitFiles(ns, num), [
-    { path: "mods/vertical-changes/main.js", status: "M", fresh: false, add: 42, del: 10, binary: false },
-    { path: "mods/vertical-changes/git-log.js", status: "A", fresh: false, add: 115, del: 0, binary: false },
+    { path: "mods/git-panel/main.js", status: "M", fresh: false, add: 42, del: 10, binary: false },
+    { path: "mods/git-panel/git-log.js", status: "A", fresh: false, add: 115, del: 0, binary: false },
     { path: "old file.png", status: "D", fresh: false, add: 0, del: 0, binary: true },
   ]);
 });

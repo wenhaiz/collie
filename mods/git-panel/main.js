@@ -50,13 +50,15 @@ const key = () => JSON.stringify(location());
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
-const TAB_STORAGE_KEY = "vertical-changes.tab";
+const TAB_STORAGE_KEY = "git-panel.tab";
+const LEGACY_TAB_STORAGE_KEY = "vertical-changes.tab";
 const MAX_LINKED_REPOS = 12;
 const countLines = (text) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
 
 function loadSavedTab() {
   try {
-    return localStorage.getItem(TAB_STORAGE_KEY) === "log" ? "log" : "changes";
+    const saved = localStorage.getItem(TAB_STORAGE_KEY) ?? localStorage.getItem(LEGACY_TAB_STORAGE_KEY);
+    return saved === "log" ? "log" : "changes";
   } catch {
     return "changes";
   }
@@ -230,7 +232,7 @@ function shortenPath(path) {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-export default class Changes extends View {
+export default class GitPanel extends View {
   init(_props, cx) {
     this.tab = loadSavedTab();
     this.context = null;
@@ -1872,12 +1874,12 @@ export default class Changes extends View {
           .on_click((_e, cx) => cx.stop_propagation())
           // Popover header
           .child(h_flex().h(36).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
-            .child(svg("mods/vertical-changes/link.svg").size(13).flex_none().text_color(t.muted))
+            .child(svg("mods/git-panel/link.svg").size(13).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(`Link to ${repoDisplayName(this.primaryRoot)}`))
             .child(h_flex().id("link-popover-close").size(22).flex_none().items_center().justify_center().rounded(5).cursor_pointer()
               .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_click((_e, cx) => this.closeLinkPopover(cx))
-              .child(svg("mods/vertical-changes/x.svg").size(13).flex_none())))
+              .child(svg("mods/git-panel/x.svg").size(13).flex_none())))
           // Bidirectional toggle row
           .child(h_flex().id("link-bidir-toggle").flex_none().px(12).py(8).gap(8).items_center().border_b(1).border_color(t.border).cursor_pointer()
             .hover((s) => s.bg(t.hover))
@@ -1888,7 +1890,7 @@ export default class Changes extends View {
             .child(h_flex().size(15).flex_none().items_center().justify_center().rounded(4).border_1()
               .border_color(this.linkBidirectional ? t.accent : t.border)
               .bg(this.linkBidirectional ? t.accent : t.background)
-              .when(this.linkBidirectional, (el) => el.child(svg("mods/vertical-changes/check.svg").size(11).text_color(t.accent_foreground ?? t.solid_foreground))))
+              .when(this.linkBidirectional, (el) => el.child(svg("mods/git-panel/check.svg").size(11).text_color(t.accent_foreground ?? t.solid_foreground))))
             .child(v_flex().flex_1().min_w(0).gap(1)
               .child(div().text_size(11.5).text_color(t.foreground).child("Bidirectional by default (↔)"))
               .child(div().text_size(10.5).text_color(t.dim).child("Also show this repo when viewing the linked target"))))
@@ -1909,7 +1911,7 @@ export default class Changes extends View {
                   .children(linked.map((item) => h_flex().id(`linked-row-${item.key}`).w_full().min_w(0).px(8).py(7).gap(8).items_center().rounded(7)
                     .bg(t.selected).border_1().border_color(t.ansi2 + "55")
                     .child(h_flex().size(18).flex_none().items_center().justify_center().rounded(5).bg(t.ansi2 + "22")
-                      .child(svg("mods/vertical-changes/check.svg").size(11).text_color(t.ansi2)))
+                      .child(svg("mods/git-panel/check.svg").size(11).text_color(t.ansi2)))
                     .child(v_flex().flex_1().min_w(0).gap(1)
                       .child(div().text_size(12).font_semibold().text_color(t.foreground).truncate().child(item.label))
                       .child(div().text_size(10.5).text_color(t.muted).truncate().child(shortenPath(item.path))))
@@ -1923,7 +1925,7 @@ export default class Changes extends View {
                       .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.ansi1))
                       .tooltip(item.bidirectional ? "Unlink both sides" : "Unlink")
                       .on_click((_e, cx) => this.removeLinkedRepo(item, cx))
-                      .child(svg("mods/vertical-changes/x.svg").size(12).flex_none())))),
+                      .child(svg("mods/git-panel/x.svg").size(12).flex_none())))),
               ))
               // Spaces candidates section
               .child(v_flex().w_full().gap(4)
@@ -1935,20 +1937,20 @@ export default class Changes extends View {
                 .children(candidates.map((cand) => h_flex().id(`cand-space-${cand.key}`).w_full().min_w(0).px(8).py(6).gap(8).items_center().rounded(6)
                   .text_color(t.muted)
                   .when(!this.linkBusy, (r) => r.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.addLinkedFolder(cand.path, cand.on, cx)))
-                  .child(svg("mods/vertical-changes/folder.svg").size(13).flex_none().text_color(t.dim))
+                  .child(svg("mods/git-panel/folder.svg").size(13).flex_none().text_color(t.dim))
                   .child(v_flex().flex_1().min_w(0).gap(1)
                     .child(h_flex().w_full().min_w(0).gap(6).items_center()
                       .child(div().text_size(12).truncate().child(cand.name))
                       .when(cand.spaceName && cand.spaceName !== cand.name, (el) => el.child(div().flex_none().max_w(120).truncate().text_size(10.5).text_color(t.dim).child(`(${cand.spaceName})`))))
                     .child(div().text_size(10.5).text_color(t.dim).truncate().child(cand.on ? `@${cand.on} · ${shortenPath(cand.path)}` : shortenPath(cand.path))))
                   .child(h_flex().size(22).flex_none().items_center().justify_center().rounded(5).border_1().border_color(t.border).bg(t.raised)
-                    .child(svg("mods/vertical-changes/plus.svg").size(11).flex_none().text_color(t.muted))))))))
+                    .child(svg("mods/git-panel/plus.svg").size(11).flex_none().text_color(t.muted))))))))
           // Footer: pick folder
           .child(h_flex().flex_none().p(8).border_t(1).border_color(t.border)
             .child(h_flex().id("link-pick-folder").w_full().h(28).px(10).gap(6).items_center().justify_center().rounded(6)
               .border_1().border_color(t.border).bg(t.raised).text_size(11.5).text_color(this.linkBusy ? t.dim : t.foreground)
               .when(!this.linkBusy, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pickAndLinkFolder(cx)))
-              .child(svg("mods/vertical-changes/folder.svg").size(13).flex_none().text_color(t.muted))
+              .child(svg("mods/git-panel/folder.svg").size(13).flex_none().text_color(t.muted))
               .child(this.linkBusy ? "Resolving repository…" : "Choose local folder…")))));
   }
 
@@ -1978,7 +1980,7 @@ export default class Changes extends View {
       .child(div().text_size(11).text_color(t.muted).child(`${fileEntries.length} files`))
       .child(div().text_size(11).text_color(d.plus).child(`+${add}`))
       .child(div().text_size(11).text_color(d.minus).child(`−${del}`))
-      .when(fileEntries.length > 0, (el) => el.child(svg(`mods/vertical-changes/${allOpen ? "collapse" : "expand"}.svg`).size(13).flex_none().text_color(t.dim)));
+      .when(fileEntries.length > 0, (el) => el.child(svg(`mods/git-panel/${allOpen ? "collapse" : "expand"}.svg`).size(13).flex_none().text_color(t.dim)));
   }
 
   renderRefBadges(refs, t, dark, maxCount = 3) {
@@ -2001,7 +2003,7 @@ export default class Changes extends View {
         this.copyCommitHash(commit.hash, cx);
       })
       .child(div().font_family(font).text_size(10.5).child(commit.shortHash))
-      .child(svg(`mods/vertical-changes/${copied ? "check" : "copy"}.svg`).size(10).flex_none());
+      .child(svg(`mods/git-panel/${copied ? "check" : "copy"}.svg`).size(10).flex_none());
   }
 
   renderLogList(t, dark, font) {
@@ -2083,7 +2085,7 @@ export default class Changes extends View {
             .tooltip("Back (Esc)")
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { this.closeCommit(); cx.notify(); })
-            .child(svg("mods/vertical-changes/chevron-left.svg").size(14).flex_none()))
+            .child(svg("mods/git-panel/chevron-left.svg").size(14).flex_none()))
           .child(div().flex_1().min_w(0).text_size(12.5).font_semibold().text_color(t.foreground).child(commit.subject || "(no message)"))
           .when(Boolean(commit.refs?.length), (el) => el.child(
             h_flex().flex_none().gap(4).items_center().children(this.renderRefBadges(commit.refs, t, dark, 2)),
@@ -2199,7 +2201,7 @@ export default class Changes extends View {
       : [];
     const repoSwitcher = this.renderRepoSwitcher(t);
 
-    return v_flex().id("changes").relative().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
+    return v_flex().id("git-panel").relative().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           if (this.linkPopoverOpen) {
@@ -2222,13 +2224,13 @@ export default class Changes extends View {
       // Measure narrow and CJK glyph widths in the active mono font so mouse
       // hit-testing matches where GPUI actually paints each character.
       .child(h_flex().absolute().top(-100).left(0).opacity(0)
-        .child(div().id("changes-char-probe").flex_none().font_family(font).text_size(11).whitespace_nowrap()
+        .child(div().id("git-panel-char-probe").flex_none().font_family(font).text_size(11).whitespace_nowrap()
           .on_size_change((size) => {
             const w = size.width / (settings().zoom ?? 1) / 64;
             if (w > 2 && w < 30 && Math.abs(w - this.charW) > 0.01) this.charW = w;
           })
           .child("M".repeat(64)))
-        .child(div().id("changes-wide-probe").flex_none().font_family(font).text_size(11).whitespace_nowrap()
+        .child(div().id("git-panel-wide-probe").flex_none().font_family(font).text_size(11).whitespace_nowrap()
           .on_size_change((size) => {
             const w = size.width / (settings().zoom ?? 1) / 32;
             if (w > 4 && w < 40 && Math.abs(w - this.wideW) > 0.01) this.wideW = w;
@@ -2247,7 +2249,7 @@ export default class Changes extends View {
               if (this.linkPopoverOpen) this.closeLinkPopover(cx);
               else this.openLinkPopover(cx);
             })
-            .child(svg("mods/vertical-changes/link.svg").size(13).flex_none())
+            .child(svg("mods/git-panel/link.svg").size(13).flex_none())
             .when(linkedCount > 0, (b) => b.child(div().text_size(11).child(String(linkedCount)))),
         ))
         .child(div().flex_1())
