@@ -3,7 +3,7 @@
 // preserving at least one tab per space, and posting a toast notification.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, terminals, agents, focused, machines, theme, run, notify, openOverlay, closeOverlay, props, checking, shared, setShared, nextCommand } from "herdr";
+import { spaces, panes, terminals, agents, focused, machines, theme, run, notify, openOverlay, closeOverlay, props, checking, shared, setShared, nextCommand, layoutOptions } from "herdr";
 
 const IDLE_KEY = "idle-cleanup.state";
 const HISTORY_KEY = "idle-cleanup.history";
@@ -21,12 +21,23 @@ const IDLE_CLOSE_COOLDOWN_MS = 30000;
 const MAX_HISTORY = 5;
 const SHELL_NAME = /^(?:shell|zsh|bash|fish|sh|nu|pwsh)$/;
 
+function layoutIdleOption() {
+  const value = layoutOptions().idle_cleanup;
+  if (typeof value !== "string") return null;
+  if (value === "off") return { enabled: false, hours: DEFAULT_HOURS, fromLayout: true };
+  const hours = Number(value);
+  if (Number.isFinite(hours) && hours > 0) return { enabled: true, hours, fromLayout: true };
+  return null;
+}
+
 function readConfig() {
+  const opt = layoutIdleOption();
+  if (opt) return opt;
   const raw = shared(CONFIG_KEY);
   const hours = typeof raw?.hours === "number" && Number.isFinite(raw.hours) && raw.hours > 0
     ? raw.hours
     : DEFAULT_HOURS;
-  return { enabled: raw?.enabled !== false, hours };
+  return { enabled: raw?.enabled !== false, hours, fromLayout: false };
 }
 
 function writeConfig(patch) {
@@ -156,7 +167,8 @@ export default class IdleCleanup extends View {
           cx.notify();
         } else if (cmd === "toggle") {
           const cfg = readConfig();
-          writeConfig({ enabled: !cfg.enabled });
+          if (cfg.fromLayout) run("app.settings", { section: "look" });
+          else writeConfig({ enabled: !cfg.enabled });
           cx.notify();
         }
       }
@@ -475,55 +487,88 @@ export default class IdleCleanup extends View {
               .tooltip("Excludes sleep · keeps 1 tab/space · skips agents")
               .child("Idle Cleanup"),
           )
-          .child(
-            div()
-              .id("idle-toggle")
-              .h(22)
-              .px(8)
-              .flex()
-              .items_center()
-              .rounded(5)
-              .text_size(11.5)
-              .bg(cfg.enabled ? t.selected : t.hover)
-              .text_color(cfg.enabled ? t.foreground : t.dim)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .on_click(() => writeConfig({ enabled: !cfg.enabled }))
-              .child(cfg.enabled ? "On" : "Off"),
+          .when(cfg.fromLayout, (el) =>
+            el.child(
+              div()
+                .id("idle-open-settings")
+                .h(22)
+                .px(8)
+                .flex()
+                .items_center()
+                .rounded(5)
+                .text_size(11.5)
+                .bg(t.surface)
+                .text_color(t.muted)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_click(() => {
+                  closeOverlay(overlayId);
+                  run("app.settings", { section: "look" });
+                })
+                .child("Settings"),
+            ),
+          )
+          .when(!cfg.fromLayout, (el) =>
+            el.child(
+              div()
+                .id("idle-toggle")
+                .h(22)
+                .px(8)
+                .flex()
+                .items_center()
+                .rounded(5)
+                .text_size(11.5)
+                .bg(cfg.enabled ? t.selected : t.hover)
+                .text_color(cfg.enabled ? t.foreground : t.dim)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .on_click(() => writeConfig({ enabled: !cfg.enabled }))
+                .child(cfg.enabled ? "On" : "Off"),
+            ),
           ),
       )
-      .child(
-        v_flex()
-          .gap(4)
-          .child(div().text_size(11).text_color(t.dim).child("Auto-close idle tabs after"))
-          .child(
-            h_flex()
-              .gap(4)
-              .items_center()
-              .children(
-                PRESET_HOURS.map((h) => {
-                  const active = cfg.hours === h;
-                  return div()
-                    .id(`idle-hours-${h}`)
-                    .flex_1()
-                    .h(24)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(5)
-                    .text_size(11.5)
-                    .bg(active ? t.selected : t.surface)
-                    .text_color(active ? t.foreground : t.dim)
-                    .cursor_pointer()
-                    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                    .on_click(() => {
-                      writeConfig({ hours: h, enabled: true });
-                      run("idle-cleanup.sweep");
-                    })
-                    .child(`${h}h`);
-                }),
-              ),
-          ),
+      .when(cfg.fromLayout, (el) =>
+        el.child(
+          div()
+            .text_size(11)
+            .text_color(t.dim)
+            .child(cfg.enabled ? `Auto-close idle tabs after ${cfg.hours}h` : "Auto-close is off (Settings → Look)"),
+        ),
+      )
+      .when(!cfg.fromLayout, (el) =>
+        el.child(
+          v_flex()
+            .gap(4)
+            .child(div().text_size(11).text_color(t.dim).child("Auto-close idle tabs after"))
+            .child(
+              h_flex()
+                .gap(4)
+                .items_center()
+                .children(
+                  PRESET_HOURS.map((h) => {
+                    const active = cfg.hours === h;
+                    return div()
+                      .id(`idle-hours-${h}`)
+                      .flex_1()
+                      .h(24)
+                      .flex()
+                      .items_center()
+                      .justify_center()
+                      .rounded(5)
+                      .text_size(11.5)
+                      .bg(active ? t.selected : t.surface)
+                      .text_color(active ? t.foreground : t.dim)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .on_click(() => {
+                        writeConfig({ hours: h, enabled: true });
+                        run("idle-cleanup.sweep");
+                      })
+                      .child(`${h}h`);
+                  }),
+                ),
+            ),
+        ),
       )
       .child(div().h(1).flex_none().bg(t.border))
       .child(

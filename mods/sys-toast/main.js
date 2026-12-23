@@ -2,7 +2,7 @@
 // is not the active app. Clicking the system notification opens that agent.
 // The in-app toast looks and behaves exactly like the shipped one.
 
-import { checking, exec, props, window } from "herdr";
+import { checking, exec, layoutOptions, props, window } from "herdr";
 import Toast from "./toast.js";
 
 const APP_ID = "dev.herdr.app";
@@ -11,6 +11,7 @@ export default class SysToast extends Toast {
   init(initProps, cx) {
     super.init?.(initProps, cx);
     if (checking()) return;
+    if (layoutOptions().system_notifications === false) return;
     const w = window();
     if (w?.platform !== "macos" || w.active) return;
     const p = props() ?? {};

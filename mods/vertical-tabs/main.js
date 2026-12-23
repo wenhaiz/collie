@@ -4,7 +4,7 @@
 // remembered per window in localStorage.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, machines, theme, settings, run, openOverlay, hc, exec, checking, shared, setShared } from "herdr";
+import { spaces, panes, terminals, machines, theme, settings, run, openOverlay, hc, exec, checking, shared, setShared, layoutOptions } from "herdr";
 
 const OPEN = "vertical-tabs.open";
 const ACTIVE_MACHINE = "vertical-tabs.machine";
@@ -129,9 +129,14 @@ export default class SpaceTree extends View {
     return null;
   }
 
+  autoTabNamesEnabled() {
+    return layoutOptions().auto_tab_names !== false;
+  }
+
   // Antigravity CLI (agy) does not set an OSC terminal title; map each running
   // agy process via its presence lock file to its conversation summary title.
   refreshAgyTitles(cx) {
+    if (!this.autoTabNamesEnabled()) return;
     if (this.agyBusy) return;
     const ps = panes();
     const ts = new Map(terminals().map((t) => [t.address, t]));
@@ -228,6 +233,7 @@ export default class SpaceTree extends View {
   // conversation summary) or the command a shell is running. Names someone set
   // by hand are left alone.
   followTitles() {
+    if (!this.autoTabNamesEnabled()) return;
     const ps = panes();
     const ts = new Map(terminals().map((t) => [t.address, t]));
     const ready = this.readyMachines();
@@ -778,6 +784,7 @@ export default class SpaceTree extends View {
 
   render() {
     const t = theme();
+    this.autoTabNamesEnabled();
     const narrow = this.width > 0 && this.width < NARROW;
     const all = spaces();
     const activeSpace = all.find((s) => s.active);

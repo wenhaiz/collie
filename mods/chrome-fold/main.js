@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, window, shared, setShared, updates, layout } from "herdr";
+import { theme, run, window, shared, setShared, updates, layout, layoutOptions } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -13,15 +13,27 @@ function find(node, id) {
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const sidebarMode = () => {
+  const mode = layoutOptions().sidebar_button;
+  return mode === "hide" || mode === "rail_76" ? mode : "rail_44";
+};
+const railWidth = () => (sidebarMode() === "rail_76" ? 76 : 44);
 
-// To the narrow rail, or back to the width it had. The rail stays as narrow as
-// the rest of the interface allows; the traffic lights float over it.
+// Fold to the configured rail (or hide), or restore the width it had.
 function toggleSidebar() {
-  const width = find(layout(), "sidebar")?.size?.px;
-  if (!narrow()) setShared("sidebar.width", width);
+  const sidebar = find(layout(), "sidebar");
+  const width = sidebar?.size?.px;
+  if (sidebar?.hidden || narrow()) {
+    setShared("sidebar.collapsed", false);
+    if (narrow()) run("layout.resize", { id: "sidebar", px: shared("sidebar.width") ?? 280 });
+    if (sidebar?.hidden) run("layout.show", { id: "sidebar" });
+    return;
+  }
+  setShared("sidebar.width", width);
   // Mods edited before the rail went by width still read the flag.
-  setShared("sidebar.collapsed", !narrow());
-  run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : 44 });
+  setShared("sidebar.collapsed", true);
+  if (sidebarMode() === "hide") run("layout.hide", { id: "sidebar" });
+  else run("layout.resize", { id: "sidebar", px: railWidth() });
 }
 
 export default class WorkspaceChrome extends View {
@@ -33,8 +45,10 @@ export default class WorkspaceChrome extends View {
   render() {
     const t = theme();
     const collapsed = narrow();
+    const mode = sidebarMode();
     const logo = image("mods/chrome-fold/collie.svg").size(20).rounded(5);
-    return h_flex().size_full().bg(t.chrome).pl(collapsed ? 4 : 14).pr(collapsed ? 0 : 10).gap(4).items_center().text_size(13.5)
+    return h_flex().size_full().bg(t.chrome).pl(collapsed ? 0 : 14).pr(collapsed ? 0 : 10).gap(4).items_center().text_size(13.5)
+      .when(collapsed, el => el.justify_center())
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(collapsed, el => el.child(div().id("sidebar-unfold").flex_none().p(2).rounded(6)
         .hover(s => s.bg(t.hover)).tooltip("Show the sidebar")
@@ -46,6 +60,7 @@ export default class WorkspaceChrome extends View {
       .when(!collapsed, el => el.child(this.button("settings", svg("mods/chrome-fold/settings.svg").size(15), () => run("app.settings"))
         .tooltip("Settings")
         .when(Boolean(updates().app.ready), el => el.child(div().absolute().top(4).right(4).size(6).rounded_full().bg(t.accent)))))
-      .when(!collapsed, el => el.child(this.button("sidebar-toggle", svg("mods/chrome-fold/sidebar.svg").size(15), toggleSidebar)));
+      .when(!collapsed, el => el.child(this.button("sidebar-toggle", svg("mods/chrome-fold/sidebar.svg").size(15), toggleSidebar)
+        .tooltip(mode === "hide" ? "Hide sidebar" : "Fold sidebar")));
   }
 }

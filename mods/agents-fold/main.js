@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, layoutOptions } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -74,6 +74,17 @@ const SORTS = [
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
+
+const HELPER_CHOICES_KEY = "agents.helperChoices";
+function helperChoices() {
+  try {
+    const value = JSON.parse(localStorage.getItem(HELPER_CHOICES_KEY) ?? "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+const saveHelperChoices = (choices) => localStorage.setItem(HELPER_CHOICES_KEY, JSON.stringify(choices));
 
 function duration(ms) {
   const m = Math.floor(ms / 60000);
@@ -148,6 +159,12 @@ export default class Agents extends View {
     const listed = new Set(list.map((a) => a.address));
     for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
     localStorage.setItem("changed", JSON.stringify(this.changed));
+    const choices = helperChoices();
+    const stale = Object.keys(choices).filter((k) => !listed.has(k) && !this.changed[k]);
+    if (stale.length) {
+      for (const k of stale) delete choices[k];
+      saveHelperChoices(choices);
+    }
   }
 
   // Keep offline pins until their terminal returns, and keep each pending until
@@ -303,18 +320,32 @@ export default class Agents extends View {
       .child(div().text_size(11).font_medium().text_color(t[s]).child(SECTION[RANK[s]]))
       .child(div().text_size(11).text_color(t.dim).child(String(counts[s])))));
 
+    const choices = helperChoices();
+    const defaultFolded = layoutOptions().helpers === "folded";
+    const helperFoldState = (a, subs) => {
+      const forced = subs.some((s) => kidStatus(s.t, this.listed) === "blocked");
+      const folded = (choices[a.address] ?? defaultFolded) && !forced;
+      return { folded, forced };
+    };
+    const toggleHelpers = (a, folded, forced, cx) => {
+      if (forced) return;
+      saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
+      cx.notify();
+    };
+
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
-      const r = row(a, i, subs);
-      if (this.folded.has(a.address)) return [r];
+      const { folded, forced } = helperFoldState(a, subs);
+      const r = row(a, i, subs, folded, forced);
+      if (folded) return [r];
       return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
-    const fold = (a, subs) => {
+    const fold = (a, subs, folded, forced) => {
       const sts = subs.map((s) => kidStatus(s.t, this.listed));
       const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
-      const open = !this.folded.has(a.address);
+      const open = !folded;
       return div()
         .id(`fold-${a.address}`)
         .h(18)
@@ -325,13 +356,13 @@ export default class Agents extends View {
         .rounded(4)
         .text_size(11)
         .text_color(open ? t.dim : (t[top] ?? t.dim))
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          open ? this.folded.add(a.address) : this.folded.delete(a.address);
-          cx.notify();
-        })
+        .when(!forced, (el) => el
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            toggleHelpers(a, folded, forced, cx);
+          }))
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none())
         .when(!open, (el) => el.child(String(subs.length)));
     };
@@ -355,7 +386,7 @@ export default class Agents extends View {
       if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
     }
 
-    const row = (a, i, subs = []) => {
+    const row = (a, i, subs = [], folded = false, forced = false) => {
       const pic = icon(a.program, 16, t.foreground);
       const more = detail.get(a.address);
       // An agent on another machine says which, unless a machine header already does.
@@ -420,16 +451,15 @@ export default class Agents extends View {
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
-          .when(subs.length > 0, el => el.on_click((_e, cx) => {
+          .when(subs.length > 0 && !forced, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
-            this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);
-            cx.notify();
+            toggleHelpers(a, folded, forced, cx);
           })).child(pic)))
         .child(v_flex().flex_1().min_w(0)
           .child(h_flex().w_full().min_w(0).items_center().gap(9)
             .child(div().flex_1().min_w(0).truncate().line_height("15px").text_color(idle ? t.muted : t.foreground).child(name))
             .when(Boolean(inlineMachine), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(inlineMachine)))
-            .when(subs.length > 0, el => el.child(fold(a, subs)))
+            .when(subs.length > 0, el => el.child(fold(a, subs, folded, forced)))
             .when(this.hovered === a.address, el => el.child(pin))
             .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
             .child(this.status(t, a, byPriority && !isPinned)))

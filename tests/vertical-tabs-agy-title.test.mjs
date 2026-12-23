@@ -7,6 +7,7 @@ const env = {
   panes: [],
   terminals: [],
   machines: [{ name: null, layout: "ready" }],
+  layoutOptions: {},
   storageMap: new Map(),
   renames: [],
   execHandler: async () => ({ code: 0, stdout: "" }),
@@ -18,6 +19,7 @@ function resetEnv() {
   env.panes = [];
   env.terminals = [];
   env.machines = [{ name: null, layout: "ready" }];
+  env.layoutOptions = {};
   env.storageMap.clear();
   env.renames.length = 0;
   env.execHandler = async () => ({ code: 0, stdout: "" });
@@ -58,6 +60,7 @@ globalThis.__VT_MOCK__ = {
   },
   exec: (...args) => env.execHandler(...args),
   hc: async () => ({ code: 0, stdout: JSON.stringify({ machines: [] }) }),
+  layoutOptions: () => env.layoutOptions,
 };
 
 const gpuiKitSource = `
@@ -87,6 +90,7 @@ export const exec = (...args) => globalThis.__VT_MOCK__.exec(...args);
 export const checking = () => true;
 export const shared = () => undefined;
 export const setShared = () => {};
+export const layoutOptions = () => globalThis.__VT_MOCK__.layoutOptions();
 `;
 
 registerHooks({
@@ -310,4 +314,25 @@ test("transient sqlite error or foreground child command does not wipe active ag
   view.refreshAgyTitles(cx);
   await flushSpawns();
   assert.equal(env.spaces[0].tabs[0].name, "Active Session");
+});
+
+test("auto_tab_names: false skips agy polling and tab renaming", async () => {
+  resetEnv();
+  env.layoutOptions = { auto_tab_names: false };
+  setupAgyTab({ pid: 1001, named: false });
+  env.panes[0].title = "Manual Title Candidate";
+  const { view, cx } = makeView();
+
+  let execCalls = 0;
+  env.execHandler = async () => {
+    execCalls += 1;
+    return { code: 0, stdout: "" };
+  };
+
+  view.refreshAgyTitles(cx);
+  await flushSpawns();
+  view.followTitles();
+  assert.equal(execCalls, 0);
+  assert.equal(env.renames.length, 0);
+  assert.equal(env.spaces[0].tabs[0].name, "tb1");
 });

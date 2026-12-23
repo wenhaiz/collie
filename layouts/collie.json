@@ -1,6 +1,105 @@
 {
   "id": "root",
   "type": "row",
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Space around and between split panes.",
+      "default": "8",
+      "choices": [
+        { "value": "off", "label": "Off" },
+        { "value": "4", "label": "4" },
+        { "value": "8", "label": "8" },
+        { "value": "12", "label": "12" }
+      ],
+      "set": {
+        "off": {
+          "work-body": { "padding": 0, "gap": 0 },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 1,
+                "radius": 0,
+                "border": null
+              }
+            }
+          }
+        },
+        "4": {
+          "work-body": { "padding": 4, "gap": 4 },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 4,
+                "radius": 8,
+                "border": { "width": 1, "color": "border" }
+              }
+            }
+          }
+        },
+        "12": {
+          "work-body": { "padding": 12, "gap": 12 },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 12,
+                "radius": 12,
+                "border": { "width": 1, "color": "border" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "sidebar_button": {
+      "kind": "choice",
+      "label": "Sidebar button",
+      "description": "What clicking the sidebar collapse button does.",
+      "default": "rail_44",
+      "choices": [
+        { "value": "rail_44", "label": "44px rail" },
+        { "value": "rail_76", "label": "76px rail" },
+        { "value": "hide", "label": "Hide" }
+      ]
+    },
+    "idle_cleanup": {
+      "kind": "choice",
+      "label": "Idle cleanup",
+      "description": "Auto-close inactive shell tabs without agents after awake time.",
+      "default": "6",
+      "choices": [
+        { "value": "off", "label": "Off" },
+        { "value": "1", "label": "1h" },
+        { "value": "2", "label": "2h" },
+        { "value": "4", "label": "4h" },
+        { "value": "6", "label": "6h" },
+        { "value": "12", "label": "12h" }
+      ]
+    },
+    "system_notifications": {
+      "kind": "switch",
+      "label": "System notifications",
+      "description": "Forward agent alerts to macOS notifications while Herdr is inactive.",
+      "default": true
+    },
+    "auto_tab_names": {
+      "kind": "switch",
+      "label": "Auto-name tabs",
+      "description": "Follow terminal titles and agent conversation names automatically.",
+      "default": true
+    },
+    "helpers": {
+      "kind": "choice",
+      "label": "Helpers",
+      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
+      "default": "show",
+      "choices": [
+        { "value": "show", "label": "Show" },
+        { "value": "folded", "label": "Folded" }
+      ]
+    }
+  },
   "children": [
     {
       "id": "sidebar",
