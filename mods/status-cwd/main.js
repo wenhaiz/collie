@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, theme, run, window, keys, focused, home, layout, shared, setShared } from "herdr";
+import { spaces, theme, run, focused, home, layout, shared, setShared } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -28,17 +28,6 @@ function folder(cwd) {
 }
 
 export default class WorkspaceStatus extends View {
-  // The palette key as actually bound, not a hardcoded one; without a
-  // binding the hint stays useful ("commands") instead of lying.
-  hint(t) {
-    const mac = window()?.platform === "macos";
-    const mod = { cmd: mac ? "⌘" : "Ctrl+", ctrl: mac ? "⌃" : "Ctrl+", shift: mac ? "⇧" : "Shift+", alt: mac ? "⌥" : "Alt+", option: mac ? "⌥" : "Alt+" };
-    const b = keys().find((k) => k.section === "global" && k.action === "app.palette");
-    const parts = b && b.keys.endsWith("--") ? [...b.keys.slice(0, -2).split("-"), "-"] : b?.keys.split("-");
-    const key = parts && parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
-    return key ? `${key}  commands` : "commands";
-  }
-
   render() {
     const t = theme();
     const space = spaces().find(s => s.active);
@@ -56,8 +45,6 @@ export default class WorkspaceStatus extends View {
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(here), el => el.child(h_flex().gap(6).items_center()
         .child(svg("mods/workspace-chrome/folder.svg").size(13))
-        .child(div().max_w(420).truncate().child(here))))
-      .child(div().flex_1())
-      .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
+        .child(div().max_w(420).truncate().child(here))));
   }
 }

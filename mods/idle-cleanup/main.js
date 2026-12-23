@@ -3,7 +3,7 @@
 // preserving at least one tab per space, and posting a toast notification.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, terminals, agents, focused, machines, theme, run, notify, openOverlay, closeOverlay, props, checking, shared, setShared, nextCommand, layoutOptions } from "herdr";
+import { spaces, panes, terminals, agents, focused, machines, theme, settings, layout, run, notify, openOverlay, closeOverlay, props, checking, shared, setShared, nextCommand, layoutOptions } from "herdr";
 
 const IDLE_KEY = "idle-cleanup.state";
 const HISTORY_KEY = "idle-cleanup.history";
@@ -20,6 +20,15 @@ const IDLE_PRUNE_MS = 7 * 86400000;
 const IDLE_CLOSE_COOLDOWN_MS = 30000;
 const MAX_HISTORY = 5;
 const SHELL_NAME = /^(?:shell|zsh|bash|fish|sh|nu|pwsh)$/;
+
+function findLayoutNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findLayoutNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
 
 function layoutIdleOption() {
   const value = layoutOptions().idle_cleanup;
@@ -424,6 +433,16 @@ export default class IdleCleanup extends View {
     return candidates;
   }
 
+  fitBlock(size) {
+    if (checking()) return;
+    const zoom = Number(settings()?.zoom) || 1;
+    const target = Math.max(40, Math.min(80, Math.ceil(size.width / zoom) + 3));
+    const node = findLayoutNode(layout(), "idle-cleanup");
+    if (node && Math.abs((node.size?.px ?? 0) - target) >= 1) {
+      run("layout.resize", { id: "idle-cleanup", px: target });
+    }
+  }
+
   renderBar(t) {
     const cfg = readConfig();
     const tip = cfg.enabled
@@ -452,6 +471,7 @@ export default class IdleCleanup extends View {
           .cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip(tip)
+          .on_size_change((size) => this.fitBlock(size))
           .on_click(() => openOverlay({ mod: "idle-cleanup", kind: "popup", width: 250, height: 300 }))
           .child(svg("mods/idle-cleanup/broom.svg").size(13).flex_none())
           .child(div().child(cfg.enabled ? `${cfg.hours}h` : "off")),

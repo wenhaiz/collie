@@ -3,7 +3,7 @@
 // switching spaces shows that space's choice, and opening or closing records it.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, layout, run, spaces, panes, focused } from "herdr";
+import { theme, layout, run, spaces, panes, focused, settings, checking } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -79,6 +79,16 @@ export default class PanelToggles extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
+  fitBlock(size) {
+    if (checking()) return;
+    const zoom = Number(settings()?.zoom) || 1;
+    const target = Math.max(120, Math.min(280, Math.ceil(size.width / zoom) + 8));
+    const node = find(layout(), "panel-toggles");
+    if (node && Math.abs((node.size?.px ?? 0) - target) >= 1) {
+      run("layout.resize", { id: "panel-toggles", px: target });
+    }
+  }
+
   render() {
     const t = theme();
     const space = spaces().find((s) => s.active);
@@ -86,19 +96,23 @@ export default class PanelToggles extends View {
     const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
     this.sync(space, panel, body);
     const on = (id) => panel && !panel.hidden && body?.active === id;
-    return h_flex().size_full().items_center().justify_end().pr(8).gap(3)
+    return h_flex().size_full().items_center().justify_end().pr(8)
       .bg(t.chrome).border_t(1).border_color(t.border)
-      .children(PANELS.map((p) => {
-        const label = p.id === "git-panel" ? (branch || p.label) : p.label;
-        return h_flex().id(`panel-${p.id}`)
-          .h(22).px(7).gap(5).flex_none().items_center().rounded(5).text_size(11.5)
-          .bg(on(p.id) ? t.selected : t.chrome)
-          .text_color(on(p.id) ? t.foreground : t.dim)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .when(p.id === "git-panel" && Boolean(branch), (el) => el.tooltip(`Git (${branch})`))
-          .on_click(() => this.toggle(p.id))
-          .child(svg(p.icon).size(13).flex_none())
-          .child(div().when(p.id === "git-panel", (el) => el.max_w(120).truncate()).child(label));
-      }));
+      .child(
+        h_flex().id("panel-toggles-group").flex_none().items_center().gap(3)
+          .on_size_change((size) => this.fitBlock(size))
+          .children(PANELS.map((p) => {
+            const label = p.id === "git-panel" ? (branch || p.label) : p.label;
+            return h_flex().id(`panel-${p.id}`)
+              .h(22).px(7).gap(5).flex_none().items_center().rounded(5).text_size(11.5)
+              .bg(on(p.id) ? t.selected : t.chrome)
+              .text_color(on(p.id) ? t.foreground : t.dim)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .when(p.id === "git-panel" && Boolean(branch), (el) => el.tooltip(`Git (${branch})`))
+              .on_click(() => this.toggle(p.id))
+              .child(svg(p.icon).size(13).flex_none())
+              .child(div().when(p.id === "git-panel", (el) => el.max_w(120).truncate()).child(label));
+          })),
+      );
   }
 }

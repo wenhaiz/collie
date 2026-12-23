@@ -65,6 +65,23 @@ function shiftHex(hex, factor) {
   return `#${toHex(mix(rgb[0]))}${toHex(mix(rgb[1]))}${toHex(mix(rgb[2]))}`;
 }
 
+// Approximate single-line text width in px, used to give pager buttons an
+// explicit width so their width transition can animate natively.
+function pagerTextWidth(text, size, bold = false) {
+  let width = 0;
+  for (const ch of String(text)) {
+    if (/[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(ch)) width += size;
+    else if (ch === " ") width += size * 0.3;
+    else if (/[ilI1.,:;'|!]/.test(ch)) width += size * 0.27;
+    else if (/[-–—]/.test(ch)) width += size * 0.45;
+    else if (/[fjrt]/.test(ch)) width += size * 0.4;
+    else if (/[mwMW]/.test(ch)) width += size * 0.88;
+    else if (/[A-Z]/.test(ch)) width += size * 0.66;
+    else width += size * 0.55;
+  }
+  return Math.ceil(width * (bold ? 1.05 : 1));
+}
+
 function saveStorage(key, value) {
   try {
     localStorage.setItem(key, value);
@@ -570,7 +587,7 @@ export default class SpaceTree extends View {
     const dark = onDark(t);
     const remoteCount = groups.filter(Boolean).length;
     return h_flex().id("machine-pager")
-      .h(30).flex_none().px(10).gap(4).items_center().justify_center()
+      .w_full().min_w(0).h(30).flex_none().px(10).gap(4).items_center().justify_center()
       .on_scroll_wheel((e, cx) => this.handleMachineWheel(e, groups, curIdx, cx, true))
       .children(groups.map((m, i) => {
         const key = m ?? "";
@@ -589,26 +606,37 @@ export default class SpaceTree extends View {
         const showStatus = !active && Boolean(status);
         const iconColor = active ? t.foreground : (showStatus ? t.muted : t.dim);
         const initial = m ? (m.match(/[A-Za-z0-9]/)?.[0]?.toUpperCase() ?? [...m][0]?.toUpperCase() ?? "?") : null;
-        const glyph = !m
-          ? svg("mods/workspace-chrome/monitor.svg").size(13).flex_none()
-          : (remoteCount > 1
-            ? h_flex().gap(2.5).items_center()
-              .child(svg("mods/workspace-chrome/server.svg").size(11).flex_none())
-              .child(div().text_size(10).font_semibold().child(initial))
-            : svg("mods/workspace-chrome/server.svg").size(13).flex_none());
+        const icon = (size) => svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(size).flex_none();
+        // The selected machine opens into a pill with its full name; the
+        // others stay compact icons so the pager fits the sidebar. Explicit
+        // widths let native width transitions animate between the two.
+        const glyph = active
+          ? [icon(12), div().min_w(0).truncate().text_size(12).font_medium().child(label)]
+          : (!m || remoteCount <= 1
+            ? [icon(13)]
+            : [h_flex().gap(2.5).items_center()
+              .child(icon(11))
+              .child(div().text_size(10).font_semibold().child(initial))]);
+        const width = active
+          ? Math.min(160, 34 + pagerTextWidth(label, 12))
+          : (m && remoteCount > 1 ? Math.max(28, Math.ceil(25.5 + pagerTextWidth(initial, 10, true))) : 28);
         return div().id(`machine-dot-${key}`)
-          .relative().h(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
-          .when(remoteCount > 1 && Boolean(m), (el) => el.px(6))
-          .when(!(remoteCount > 1 && Boolean(m)), (el) => el.w(28))
+          .relative().flex().items_center().justify_center().cursor_pointer()
+          .w(width).h(active ? 24 : 22)
+          .transition("width", { duration: 180, easing: "ease-out" })
+          .transition("height", { duration: 180, easing: "ease-out" })
           .text_color(iconColor)
           .when(!connected, (el) => el.opacity(0.45))
           .when(active, (el) => el
+            .min_w(0).flex_shrink(1).rounded(12).px(8).gap(5)
             .bg(dark ? t.selected : t.background)
             .when(!dark, (b) => b.border_1().border_color(t.border)))
-          .when(!active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+          .when(!active, (el) => el
+            .flex_none().rounded(6)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)))
           .tooltip(tipParts.join(" · "))
           .on_click((_e, cx) => this.selectMachine(key, cx))
-          .child(glyph)
+          .children(glyph)
           .when(showStatus, (el) => el.child(
             div().absolute().top(2.5).right(2.5).size(5).rounded_full().bg(t[status])
               .when(status === "working", (w) => w.loop("opacity", { from: 0.35, to: 1, period: 1200 }))));
