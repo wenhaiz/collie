@@ -58,7 +58,7 @@ export default class WorkspaceChrome extends View {
       .when(!collapsed, el => el.child(h_flex().flex_1().min_w(0).gap(8).items_center().child(logo).child(
         v_flex().flex_1().min_w(0)
           .child(div().min_w(0).truncate().text_size(13).line_height("15px").font_semibold().text_color(t.foreground).child("Collie"))
-          .child(div().min_w(0).truncate().text_size(10).line_height("12px").text_color(t.dim).child("on Herdr"))
+          .child(div().min_w(0).truncate().text_size(10).line_height("12px").text_color(t.dim).child("for Herdr"))
       )))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/chrome-fold/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
       .when(!collapsed, el => el.child(this.button("settings", svg("mods/chrome-fold/settings.svg").size(15), () => run("app.settings"))
