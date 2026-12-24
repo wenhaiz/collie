@@ -25,6 +25,9 @@ const AGY_LSOF = 'lsof -Fn -a -c agy +d "$HOME/.gemini/antigravity-cli/presence"
 const AGY_SQLITE = 'sqlite3 -json -cmd ".timeout 1000" "$HOME/.gemini/antigravity-cli/conversation_summaries.db" "$1" 2>/dev/null';
 // Below this the sidebar is a rail: icons only, names in tooltips.
 const NARROW = 170;
+const TAB_ROW_HEIGHT = 28;
+const EXPAND_TRANSITION = { duration: 180, easing: "ease-out" };
+const FADE_TRANSITION = { duration: 140, easing: "ease-out" };
 // Avatar colors shared with the shipped spaces mod, one strong color per hue.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 const PALETTE = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -101,6 +104,7 @@ export default class SpaceTree extends View {
     this.selectedScroll = null; // the ScrollHandle that scrolled to this.selected
     this.lastActive = null;
     this.lastActiveTab = null;
+    this.lastSpaceTabsMode = null;
     this.hoveredSpace = null;
     this.hoveredTab = null;
     this.swipe = { accX: 0, accY: 0, axis: null, fired: false, dir: 0, at: 0, cooldownUntil: 0 };
@@ -148,6 +152,48 @@ export default class SpaceTree extends View {
 
   autoTabNamesEnabled() {
     return layoutOptions().auto_tab_names !== false;
+  }
+
+  spaceTabsMode() {
+    const mode = layoutOptions().space_tabs;
+    return mode === "all" || mode === "active" || mode === "compact" ? mode : "compact";
+  }
+
+  isIdleShellTab(tab) {
+    const program = this.program(tab);
+    if (program?.agent) return false;
+    if (tab.status && tab.status !== "idle") return false;
+    const tabPanes = panes().filter((p) => p.tab === tab.id);
+    if (tabPanes.length > 1) return false;
+    const pane = tabPanes[0];
+    if (pane?.terminal) {
+      const term = terminals().find((t) => t.address === pane.terminal);
+      if (this.isAgy(pane, term)) return false;
+      if (term?.foreground) {
+        const fgIsShell = term.pid != null && term.foreground.pid != null
+          ? term.foreground.pid === term.pid
+          : SHELL_NAME.test(term.foreground.name ?? "");
+        if (!fgIsShell) return false;
+      }
+    }
+    const name = this.tabName(tab);
+    return SHELL_NAME.test(name) || AUTO_NAME.test(name) || name === "Terminal";
+  }
+
+  isLoneIdleShell(space) {
+    const tabs = space.tabs ?? [];
+    return tabs.length === 1 && this.isIdleShellTab(tabs[0]);
+  }
+
+  isSpaceExpandable(space, mode = this.spaceTabsMode()) {
+    const count = space.tabs?.length ?? 0;
+    if (count === 0) return false;
+    if (mode === "compact" && this.isLoneIdleShell(space)) return false;
+    return true;
+  }
+
+  isSpaceExpanded(space, mode = this.spaceTabsMode()) {
+    return this.isSpaceExpandable(space, mode) && this.open.has(space.id);
   }
 
   // Antigravity CLI (agy) does not set an OSC terminal title; map each running
@@ -442,6 +488,16 @@ export default class SpaceTree extends View {
     cx.notify();
   }
 
+  openOnly(id, cx = null) {
+    const same = id ? (this.open.size === 1 && this.open.has(id)) : this.open.size === 0;
+    if (!same) {
+      this.open.clear();
+      if (id) this.open.add(id);
+      this.persist();
+    }
+    if (cx) cx.notify();
+  }
+
   refreshMachines(cx) {
     cx.spawn(async (cx) => {
       try {
@@ -556,7 +612,8 @@ export default class SpaceTree extends View {
     const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(12).flex_none().text_color(t.dim);
     const dot = div().size(5).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim);
     // Collapse-all does something only while one of the machine's spaces shows its tabs.
-    const anyExpanded = spaces().some((s) => (s.machine ?? null) === m && this.open.has(s.id) && (s.tabs?.length ?? 0) > 0);
+    const mode = this.spaceTabsMode();
+    const anyExpanded = spaces().some((s) => (s.machine ?? null) === m && this.isSpaceExpanded(s, mode));
     return h_flex().id(`machine-header-${key}`)
       .h(28).flex_none().pl(12).pr(11).gap(6).items_center().text_size(12).text_color(t.muted)
       .when(Boolean(login), (el) => el.tooltip(login))
@@ -645,7 +702,10 @@ export default class SpaceTree extends View {
 
   buildMachineRows(m, mine, t, narrow) {
     const rows = [];
-    const gap = (key, height) => ({ key, el: h_flex().h(height).flex_none() });
+    const gap = (key, height) => ({
+      key,
+      el: h_flex().id(key).h(height).flex_none().transition("height", EXPAND_TRANSITION),
+    });
     if (!mine.length) {
       if (!narrow) {
         const loading = machines().find((k) => k.name === m)?.layout === "loading";
@@ -653,22 +713,32 @@ export default class SpaceTree extends View {
       }
       return rows;
     }
+    const mode = this.spaceTabsMode();
     for (const [i, space] of mine.entries()) {
-      const expanded = this.open.has(space.id) && (space.tabs?.length ?? 0) > 0;
+      const expanded = this.isSpaceExpanded(space, mode);
+      const tabs = space.tabs ?? [];
       rows.push({ key: space.id, el: this.spaceRow(space, t, narrow) });
-      if (expanded) {
-        for (const [j, tab] of space.tabs.entries()) {
-          rows.push({ key: tab.id, el: this.tabRow(space, tab, t, narrow, j === space.tabs.length - 1) });
-        }
-      }
+      rows.push({
+        key: `space-tabs-${space.id}`,
+        tabIds: expanded ? tabs.map((tab) => tab.id) : [],
+        el: v_flex().id(`space-tabs-${space.id}`)
+          .w_full().flex_none().overflow_hidden()
+          .h(expanded ? tabs.length * TAB_ROW_HEIGHT : 0)
+          .opacity(expanded ? 1 : 0)
+          .transition("height", EXPAND_TRANSITION)
+          .transition("opacity", FADE_TRANSITION)
+          .children(tabs.map((tab, j) => this.tabRow(space, tab, t, narrow, j === tabs.length - 1))),
+      });
       if (i < mine.length - 1) rows.push(gap(`space-gap-${space.id}`, narrow ? 2 : (expanded ? 6 : 2)));
     }
     return rows;
   }
 
   spaceRow(space, t, narrow) {
+    const mode = this.spaceTabsMode();
     const open = this.open.has(space.id);
-    const expanded = open && (space.tabs?.length ?? 0) > 0;
+    const expandable = this.isSpaceExpandable(space, mode);
+    const expanded = expandable && open;
     // An expanded space leaves the working mark to its tab rows; collapsed,
     // it is the only place that can show it. Blocked/done marks always stay.
     const status = space.status && (!expanded || space.status !== "working") ? this.indicator(space.status, t) : null;
@@ -677,14 +747,15 @@ export default class SpaceTree extends View {
     const click = (_e, cx) => {
       if (!space.active) {
         run("space.select", { id: space.id });
-        this.expand(space.id, true, cx);
-      } else {
+        if (mode === "all") this.expand(space.id, true, cx);
+        else this.openOnly(space.id, cx);
+      } else if (expandable) {
         this.expand(space.id, !open, cx);
       }
     };
     if (narrow) {
       return h_flex().id(`space-${space.id}`).h(28).flex_none().px(6).gap(3).rounded(6).items_center()
-        .tooltip(`${space.name}${open ? " · open" : ""}`)
+        .tooltip(`${space.name}${expanded ? " · open" : ""}`)
         .when(activeCollapsed, (el) => el.bg(t.selected))
         .when(!activeCollapsed, (el) => el.hover((s) => s.bg(t.hover)))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.spaceMenu(space); })
@@ -707,12 +778,13 @@ export default class SpaceTree extends View {
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.spaceMenu(space); })
       .on_click(click)
       .when(activeCollapsed, (el) => el.child(this.activePill(t, 0)))
-      .child(
-        div().id(`chevron-${space.id}`).size(14).flex_none().flex().items_center().justify_center().rounded(4)
+      .child(expandable
+        ? div().id(`chevron-${space.id}`).size(14).flex_none().flex().items_center().justify_center().rounded(4)
           .hover((s) => s.bg(t.hover))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); this.expand(space.id, !open, cx); })
-          .child(svg(`mods/workspace-chrome/chevron-${expanded ? "down" : "right"}.svg`).size(10).text_color(t.dim)))
+          .child(svg(`mods/workspace-chrome/chevron-${expanded ? "down" : "right"}.svg`).size(10).text_color(t.dim))
+        : div().size(14).flex_none())
       .child(this.avatar(space, t))
       .child(div().flex_1().min_w(0).truncate().text_size(14)
         .when(space.active, (el) => el.font_semibold().text_color(t.foreground))
@@ -813,6 +885,9 @@ export default class SpaceTree extends View {
   render() {
     const t = theme();
     this.autoTabNamesEnabled();
+    const mode = this.spaceTabsMode();
+    const modeChanged = this.lastSpaceTabsMode !== mode;
+    this.lastSpaceTabsMode = mode;
     const narrow = this.width > 0 && this.width < NARROW;
     const all = spaces();
     const activeSpace = all.find((s) => s.active);
@@ -836,9 +911,14 @@ export default class SpaceTree extends View {
 
     const activeTab = activeSpace?.tabs.find((tab) => tab.active);
 
+    if (modeChanged && mode !== "all") {
+      this.openOnly(activeSpace?.id ?? null);
+    }
+
     // The shown space (and its machine page) opens when the active space or
     // tab changes elsewhere (keys, Agents list, a new space/tab), so the
-    // active tab stays reachable. On first render we keep the persisted
+    // active tab stays reachable. In active/compact modes switching spaces
+    // collapses the previous space. On first render we keep the persisted
     // machine page from localStorage.
     if (activeSpace) {
       const spaceChanged = this.lastActive !== activeSpace.id;
@@ -847,9 +927,13 @@ export default class SpaceTree extends View {
       const switched = this.lastActive !== null && (spaceChanged || tabChanged);
       if (spaceChanged) {
         this.lastActive = activeSpace.id;
-        if (!this.open.has(activeSpace.id)) {
-          this.open.add(activeSpace.id);
-          this.persist();
+        if (mode === "all") {
+          if (!this.open.has(activeSpace.id)) {
+            this.open.add(activeSpace.id);
+            this.persist();
+          }
+        } else {
+          this.openOnly(activeSpace.id);
         }
       }
       if (tabId !== null) this.lastActiveTab = tabId;
@@ -900,11 +984,13 @@ export default class SpaceTree extends View {
         const mine = all.filter((s) => (s.machine ?? null) === m);
         const rows = this.buildMachineRows(m, mine, t, false);
         const scroll = this.scrollFor(key);
-        if (activeTab && activeSpace && (activeSpace.machine ?? "") === key) {
-          const idx = rows.findIndex((r) => r.key === activeTab.id);
+        if (activeSpace && (activeSpace.machine ?? "") === key) {
+          const tabIdx = activeTab ? rows.findIndex((r) => r.tabIds?.includes(activeTab.id)) : -1;
+          const focusKey = tabIdx >= 0 ? activeTab.id : activeSpace.id;
+          const idx = tabIdx >= 0 ? tabIdx : rows.findIndex((r) => r.key === activeSpace.id);
           if (idx >= 0 && scroll) {
-            if (this.selected !== activeTab.id || this.selectedScroll !== scroll) {
-              this.selected = activeTab.id;
+            if (this.selected !== focusKey || this.selectedScroll !== scroll) {
+              this.selected = focusKey;
               this.selectedScroll = scroll;
               scroll.scroll_to_item(idx);
             }
@@ -953,10 +1039,12 @@ export default class SpaceTree extends View {
       rows.push(...this.buildMachineRows(m, mine, t, narrow));
     }
 
-    const activeIndex = activeTab ? rows.findIndex((r) => r.key === activeTab.id) : -1;
-    if (activeTab && activeIndex >= 0) {
-      if (this.selected !== activeTab.id || this.selectedScroll !== this.scroll) {
-        this.selected = activeTab.id;
+    const tabIndex = activeTab ? rows.findIndex((r) => r.tabIds?.includes(activeTab.id)) : -1;
+    const focusKey = tabIndex >= 0 ? activeTab.id : activeSpace?.id ?? null;
+    const activeIndex = tabIndex >= 0 ? tabIndex : (activeSpace ? rows.findIndex((r) => r.key === activeSpace.id) : -1);
+    if (focusKey && activeIndex >= 0) {
+      if (this.selected !== focusKey || this.selectedScroll !== this.scroll) {
+        this.selected = focusKey;
         this.selectedScroll = this.scroll;
         this.scroll.scroll_to_item(activeIndex);
       }

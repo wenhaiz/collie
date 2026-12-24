@@ -18,7 +18,7 @@ A companion layout and mod suite for [Herdr](https://herdr.dev) that keeps your 
 - When an agent finishes or needs you while Herdr is not the active app, a macOS notification is posted as well as the in-app toast; clicking it brings Herdr forward on that agent. Needs `brew install terminal-notifier` and notifications allowed for terminal-notifier in System Settings; only notifications with an `agent.focus` action are forwarded, and other in-app notifications stay in-app only.
 - The sidebar collapses to a 44px icon rail by default (configurable in **Settings → Look** to `44px rail`, `76px rail`, or `Hide`, with a bottom-bar reveal button when hidden); in rail mode the Herdr logo stays at the top and unfolds it.
 - The Agents section collapses to a 28px summary row (`Working 2`, `Needs you 1`, `Done 2`, …) and gets its height back when expanded.
-- **Settings → Look** exposes Collie's layout options: **Pane gaps** (`Off` / `4` / `8` / `12`), **Sidebar button** (`44px rail` / `76px rail` / `Hide`), **Idle cleanup** (`Off` / `1h` / `2h` / `4h` / `6h` / `12h`), **System notifications**, **Auto-name tabs**, and **Helpers** (`Show` / `Folded`).
+- **Settings → Look** exposes Collie's layout options: **Pane gaps** (`Off` / `4` / `8` / `12`), **Sidebar button** (`44px rail` / `76px rail` / `Hide`), **Space tabs** (`All` / `Active only` / `Compact`), **Idle cleanup** (`Off` / `1h` / `2h` / `4h` / `6h` / `12h`), **System notifications**, **Auto-name tabs**, and **Helpers** (`Show` / `Folded`).
 
 ## Install
 

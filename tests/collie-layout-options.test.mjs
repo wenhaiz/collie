@@ -19,6 +19,7 @@ test("collie.json declares valid Herdr layout options and set targets", () => {
   const expectedKeys = [
     "pane_gaps",
     "sidebar_button",
+    "space_tabs",
     "idle_cleanup",
     "system_notifications",
     "auto_tab_names",

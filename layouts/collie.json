@@ -64,6 +64,27 @@
         { "value": "hide", "label": "Hide" }
       ]
     },
+    "space_tabs": {
+      "kind": "choice",
+      "label": "Space tabs",
+      "description": "How spaces expand their tabs in the sidebar.",
+      "default": "compact",
+      "choices": [
+        { "value": "all", "label": "All" },
+        { "value": "active", "label": "Active only" },
+        { "value": "compact", "label": "Compact" }
+      ],
+      "set": {
+        "all": {
+          "tree": { "size": { "weight": 2 } },
+          "agents": { "size": { "weight": 1 } }
+        },
+        "active": {
+          "tree": { "size": { "weight": 1 } },
+          "agents": { "size": { "weight": 1 } }
+        }
+      }
+    },
     "idle_cleanup": {
       "kind": "choice",
       "label": "Idle cleanup",
@@ -124,7 +145,7 @@
             "mod": "vertical-tabs"
           },
           "size": {
-            "weight": 2
+            "weight": 1
           },
           "min": 120
         },
@@ -135,7 +156,7 @@
             "mod": "agents-fold"
           },
           "size": {
-            "weight": 1
+            "weight": 2
           },
           "min": 28
         }
