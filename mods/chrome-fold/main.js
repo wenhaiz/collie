@@ -1,5 +1,5 @@
 import { View, div, image, svg } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { theme, run, window, shared, setShared, updates, layout, layoutOptions } from "herdr";
 
 function find(node, id) {
@@ -46,7 +46,7 @@ export default class WorkspaceChrome extends View {
     const t = theme();
     const collapsed = narrow();
     const mode = sidebarMode();
-    const logo = image("mods/chrome-fold/collie.svg").size(20).rounded(5);
+    const logo = image("mods/chrome-fold/collie.svg").w(26).h(26).flex_none().rounded(6);
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 0 : 14).pr(collapsed ? 0 : 10).gap(4).items_center().text_size(13.5)
       .when(collapsed, el => el.justify_center())
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
@@ -55,7 +55,11 @@ export default class WorkspaceChrome extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(toggleSidebar)
         .child(logo)))
-      .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(logo).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
+      .when(!collapsed, el => el.child(h_flex().flex_1().min_w(0).gap(8).items_center().child(logo).child(
+        v_flex().flex_1().min_w(0)
+          .child(div().min_w(0).truncate().text_size(13).line_height("15px").font_semibold().text_color(t.foreground).child("Collie"))
+          .child(div().min_w(0).truncate().text_size(10).line_height("12px").text_color(t.dim).child("on Herdr"))
+      )))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/chrome-fold/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
       .when(!collapsed, el => el.child(this.button("settings", svg("mods/chrome-fold/settings.svg").size(15), () => run("app.settings"))
         .tooltip("Settings")
